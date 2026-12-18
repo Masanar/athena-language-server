@@ -36,14 +36,29 @@ impl fmt::Display for CodeBin {
     }
 }
 
+/// Builds the server in release mode and copies it into `client/server`, where the extension
+/// looks for it first.
+fn bundle_server(sh: &Shell) -> Result<()> {
+    cmd!(sh, "cargo build --release -p athena-language-server").run()?;
+    sh.create_dir("client/server")?;
+    let exe = if cfg!(windows) {
+        "athena-language-server.exe"
+    } else {
+        "athena-language-server"
+    };
+    sh.copy_file(format!("target/release/{exe}"), "client/server/")?;
+    Ok(())
+}
+
 fn install_client(sh: &Shell, code_bin: &str) -> Result<()> {
+    bundle_server(sh)?;
     let _cd = sh.push_dir("./client");
-    cmd!(sh, "npm install").run()?;
-    cmd!(sh, "npm run package --scripts-prepend-node-path").run()?;
+    cmd!(sh, "npm install --no-audit --no-fund").run()?;
+    cmd!(sh, "npm run package").run()?;
 
     cmd!(
         sh,
-        "{code_bin} --install-extension athena-language-server.vsix"
+        "{code_bin} --install-extension athena-language-server.vsix --force"
     )
     .run()?;
 
