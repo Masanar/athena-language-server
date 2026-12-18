@@ -1,3 +1,5 @@
+> The changes of December 2026 in this fork (parser fixes, the `analysis` crate, the rewritten language server and VS Code client, and the tools around them) were made by Claude (Anthropic), through Claude Code, at the request of the fork's owner.
+
 # Athena Language Server
 
 A language server implementation for the Athena proof language.
@@ -12,43 +14,26 @@ Run
 cargo xtask install
 ```
 
-## Implementation Status
+## Features
 
-The primary components relevant to providing a good editing experience are:
+Go to definition, find references, rename, document highlights, hover (definition text, place,
+doc comment, and the sentence behind a hypothesis), outline and workspace symbols, completion
+(names and `load` paths), signature help, semantic highlighting, reference counts, folding,
+selection ranges, syntax diagnostics, and a command that runs Athena on the current file and
+reports its errors. See [client/README.md](client/README.md) for the details and the settings.
 
-- Parser
-- Semantic analysis
+Names are resolved the way Athena resolves them: local binders first (parameters, `pick-any`,
+`assume`, `let`, patterns, quantifiers, named steps), then the enclosing modules, the opened
+modules, and the files reached through `load`, including the Athena library under
+`ATHENA_HOME` and the files Athena loads at start up.
 
-### Parser
+## Implementation
 
-#### Dependent features
+- `crates/parser`, `crates/syntax`: the lossless parser. It parses every file of the Athena 1.6.1
+  library except a few old prefix forms in unit-test files.
+- `crates/analysis`: the workspace index and all editor features, computed on the syntax tree.
+- `crates/athena-language-server`: the LSP server (`lsp-server`), one thread per request.
+- `client`: the VS Code extension. It bundles the server binary.
 
-- Rich syntax highlighting          : Solid
-- Syntax error feedback on typing   : Solid
-- Everything that depends on semantic analysis
-
-#### Status
-
-The parser is feature complete and exhaustively tested. All valid syntax should be correctly parsed, and error messages should be useful in the case
-of a syntax error. If you find a case where this isn't true, it's a bug!
-
-### Semantic Analysis
-
-This is a pretty large umbrella, but the two largest pieces are name resolution and
-inferring type information.
-
-#### Dependent features
-
-- Go to definition              : Working but incomplete
-- Full semantic highlighting    : Working but incomplete
-- Completion                    : Not yet implemented
-
-#### Status
-
-Semantic analysis is still in its early stages. Currently in the process of defining a more useful HIR (high-level intermediate representation).
-There is an existing HIR, but it is cumbersome to work with and the lowering process is entangled with name resolution. This means that name
-resolution has to work off of the AST, which isn't ideal as the AST faithfully represents every piece of syntax of the language. That's good
-when you need to work with syntax, but annoying when you don't care about minor syntactic differences (as in semantic analysis)!
-
-The new HIR is progressing, but Athena is not a small language which means there are a lot of cases to cover when lowering from AST to HIR.
-Once the HIR is in place, semantic analysis should go much more smoothly going forward.
+The crates `base-db`, `hir`, `ide-db` and `ide` hold an earlier, incomplete semantic layer that
+the server no longer uses.
