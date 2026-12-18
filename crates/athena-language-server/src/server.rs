@@ -22,15 +22,44 @@ pub struct InitOptions {
     pub athena_home: Option<String>,
     pub exclude: Vec<String>,
     pub code_lens: Option<bool>,
+    pub trust_lens: Option<bool>,
+    pub assumptions_file: Option<String>,
+    pub contract_file: Option<String>,
 }
 
 pub struct Settings {
     pub code_lens: bool,
+    pub trust_lens: bool,
+}
+
+/// Where the project documents are, relative to the first workspace folder.
+#[derive(Clone)]
+struct ProjectFiles {
+    root: Option<PathBuf>,
+    assumptions: String,
+    contract: String,
+}
+
+impl ProjectFiles {
+    fn load(&self) -> analysis::project::Project {
+        match &self.root {
+            Some(r) => analysis::project::Project::load(r, &self.assumptions, &self.contract),
+            None => analysis::project::Project::default(),
+        }
+    }
+
+    fn concerns(&self, path: &std::path::Path) -> bool {
+        self.root
+            .as_ref()
+            .is_some_and(|r| path == r.join(&self.assumptions) || path == r.join(&self.contract))
+    }
 }
 
 enum Event {
     /// The files of the workspace folders were read from disk.
     Indexed(World, usize, std::time::Duration),
+    /// The dependency graph of the current world is built.
+    GraphReady,
 }
 
 struct State {
@@ -44,6 +73,7 @@ struct State {
     progress: bool,
     refresh_tokens: bool,
     refresh_lenses: bool,
+    project_files: ProjectFiles,
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
@@ -114,11 +144,23 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
         open: FxHashMap::default(),
         settings: Arc::new(Settings {
             code_lens: opts.code_lens.unwrap_or(true),
+            trust_lens: opts.trust_lens.unwrap_or(true),
         }),
         next_request_id: 0,
         progress,
         refresh_tokens,
         refresh_lenses,
+        project_files: ProjectFiles {
+            root: roots.first().cloned(),
+            assumptions: opts
+                .assumptions_file
+                .clone()
+                .unwrap_or_else(|| "notes/open_assumptions.md".to_string()),
+            contract: opts
+                .contract_file
+                .clone()
+                .unwrap_or_else(|| "docs/contract.md".to_string()),
+        },
     };
     state.start_indexing(roots, opts.exclude, config);
     main_loop(&connection, &mut state, ev_rx)?;
@@ -198,6 +240,7 @@ impl State {
             });
         }
         let events = self.events.clone();
+        let project_files = self.project_files.clone();
         std::thread::spawn(move || {
             let start = Instant::now();
             let excludes = discover::build_excludes(&exclude);
@@ -217,6 +260,7 @@ impl State {
             let mut world = World::new(config);
             let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
                 world.set_files(changes);
+                world.set_project(project_files.load());
                 world
             }));
             match built {
@@ -262,8 +306,35 @@ impl State {
                 if self.refresh_lenses {
                     self.send_request::<req::CodeLensRefresh>(());
                 }
+                self.warm_up();
+            }
+            Event::GraphReady => {
+                if self.refresh_lenses {
+                    self.send_request::<req::CodeLensRefresh>(());
+                }
             }
         }
+    }
+
+    /// Builds the dependency graph in the background, so that the first trust lens or call
+    /// hierarchy does not wait for it.
+    fn warm_up(&self) {
+        let world = self.world.clone();
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                world.dep_graph();
+            }))
+            .is_ok();
+            if ok {
+                eprintln!(
+                    "athena-language-server: dependency graph built in {:?}",
+                    start.elapsed()
+                );
+                let _ = events.send(Event::GraphReady);
+            }
+        });
     }
 
     fn publish(&self, path: &std::path::Path) {
@@ -361,7 +432,14 @@ impl State {
                     let Some(path) = convert::path(&ev.uri) else {
                         continue;
                     };
-                    if self.open.contains_key(&path) {
+                    if self.project_files.concerns(&path) {
+                        let project = self.project_files.load();
+                        self.apply(|w| w.set_project(project));
+                        changed = true;
+                        continue;
+                    }
+                    if path.extension().is_none_or(|e| e != "ath") || self.open.contains_key(&path)
+                    {
                         continue;
                     }
                     if ev.typ == FileChangeType::DELETED {
@@ -378,6 +456,7 @@ impl State {
                 }
                 if changed {
                     self.publish_all_open();
+                    self.warm_up();
                 }
             }
             _ => {}
