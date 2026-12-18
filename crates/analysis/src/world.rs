@@ -1,0 +1,429 @@
+//! The state of all known files: their text, syntax tree and symbols, the index of all global
+//! symbols, and the graph of `load` directives.
+//!
+//! A `World` is cheap to clone. The server keeps one, applies changes to it, and hands clones
+//! to the threads that answer requests.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use syntax::{GreenNode, SyntaxNode, TextRange};
+
+use crate::{
+    line_index::LineIndex,
+    symbols::{self, FileSymbols, Symbol, SymbolKind},
+    syntax_util::{last_segment, qualify},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FileId(pub u32);
+
+/// A global symbol: the file and the index in its symbol list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SymbolId {
+    pub file: FileId,
+    pub index: u32,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Config {
+    /// The Athena installation (`ATHENA_HOME`), used to resolve library loads.
+    pub athena_home: Option<PathBuf>,
+}
+
+impl Config {
+    /// Directories searched, in order, for a `load` that is not found next to the file.
+    pub fn library_dirs(&self) -> Vec<PathBuf> {
+        let Some(home) = &self.athena_home else {
+            return Vec::new();
+        };
+        vec![home.join("lib/basic"), home.join("lib/main"), home.clone()]
+    }
+
+    /// Files Athena loads at start up, whose definitions are visible everywhere. The list is
+    /// the one Athena 1.6.1 prints at start up ("Loading basic libraries...").
+    pub fn prelude(&self) -> Vec<PathBuf> {
+        let Some(home) = &self.athena_home else {
+            return Vec::new();
+        };
+        [
+            "util",
+            "list",
+            "graph-draw",
+            "rsarray",
+            "maps",
+            "rewriting",
+            "prop-tab",
+            "tableaux",
+            "msr",
+            "pairs",
+            "options",
+            "dt-model-checker",
+            "dt-streams",
+            "streams",
+            "st",
+        ]
+        .iter()
+        .map(|n| home.join("lib/basic").join(format!("{n}.ath")))
+        .filter(|p| p.is_file())
+        .collect()
+    }
+}
+
+#[derive(Debug)]
+pub struct FileData {
+    pub id: FileId,
+    pub path: PathBuf,
+    pub text: Arc<str>,
+    green: GreenNode,
+    pub errors: Vec<(TextRange, String)>,
+    pub line_index: LineIndex,
+    pub symbols: FileSymbols,
+    /// Whether the file belongs to an open workspace folder (and not only to the library).
+    pub in_workspace: bool,
+}
+
+impl FileData {
+    pub fn new(id: FileId, path: PathBuf, text: Arc<str>, in_workspace: bool) -> FileData {
+        // The parser is not expected to panic, but a file must never take the server down.
+        let parsed = std::panic::catch_unwind(|| syntax::SourceFile::parse(&text));
+        let (green, errors) = match parsed {
+            Ok(p) => {
+                let errors = p
+                    .errors()
+                    .iter()
+                    .map(|e| (e.range(), e.to_string()))
+                    .collect();
+                (p.syntax_node().green().into_owned(), errors)
+            }
+            Err(_) => {
+                let empty = syntax::SourceFile::parse("");
+                (
+                    empty.syntax_node().green().into_owned(),
+                    vec![(
+                        TextRange::empty(0.into()),
+                        "internal error: the parser failed on this file".to_string(),
+                    )],
+                )
+            }
+        };
+        let root = SyntaxNode::new_root(green.clone());
+        let symbols = symbols::collect(&root);
+        FileData {
+            id,
+            line_index: LineIndex::new(&text),
+            path,
+            text,
+            green,
+            errors,
+            symbols,
+            in_workspace,
+        }
+    }
+
+    pub fn root(&self) -> SyntaxNode {
+        SyntaxNode::new_root(self.green.clone())
+    }
+
+    pub fn symbol(&self, index: u32) -> &Symbol {
+        &self.symbols.symbols[index as usize]
+    }
+
+    pub fn file_name(&self) -> String {
+        self.path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Index {
+    pub by_qualified: FxHashMap<String, Vec<SymbolId>>,
+    pub by_last: FxHashMap<String, Vec<SymbolId>>,
+}
+
+#[derive(Debug, Default)]
+pub struct LoadGraph {
+    /// For each file, the target of each of its `load`s (aligned with `FileSymbols::loads`).
+    pub targets: FxHashMap<FileId, Vec<Option<FileId>>>,
+    /// The files a file loads, directly or not, plus the prelude.
+    pub closure: FxHashMap<FileId, Arc<FxHashSet<FileId>>>,
+    /// The modules opened in a file or in any file it loads, as qualified names.
+    pub opens: FxHashMap<FileId, Arc<Vec<String>>>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct World {
+    pub files: Arc<FxHashMap<FileId, Arc<FileData>>>,
+    pub paths: Arc<FxHashMap<PathBuf, FileId>>,
+    pub index: Arc<Index>,
+    pub graph: Arc<LoadGraph>,
+    pub config: Arc<Config>,
+    next_id: u32,
+}
+
+impl World {
+    pub fn new(config: Config) -> World {
+        World {
+            config: Arc::new(config),
+            ..World::default()
+        }
+    }
+
+    pub fn file(&self, id: FileId) -> Option<&Arc<FileData>> {
+        self.files.get(&id)
+    }
+
+    pub fn file_id(&self, path: &Path) -> Option<FileId> {
+        self.paths.get(path).copied()
+    }
+
+    pub fn symbol(&self, id: SymbolId) -> Option<&Symbol> {
+        self.files
+            .get(&id.file)?
+            .symbols
+            .symbols
+            .get(id.index as usize)
+    }
+
+    /// Adds or replaces files, then rebuilds the index and the load graph. Files the new files
+    /// load are read from disk and added too, so library files come in on demand.
+    pub fn set_files(&mut self, changes: Vec<(PathBuf, Arc<str>, bool)>) {
+        let mut pending = changes;
+        let mut rounds = 0;
+        while !pending.is_empty() && rounds < 64 {
+            rounds += 1;
+            let mut added = Vec::new();
+            for (path, text, in_workspace) in pending.drain(..) {
+                let id = match self.paths.get(&path) {
+                    Some(&id) => id,
+                    None => {
+                        let id = FileId(self.next_id);
+                        self.next_id += 1;
+                        Arc::make_mut(&mut self.paths).insert(path.clone(), id);
+                        id
+                    }
+                };
+                let in_workspace =
+                    in_workspace || self.files.get(&id).is_some_and(|f| f.in_workspace);
+                let data = FileData::new(id, path, text, in_workspace);
+                added.push(id);
+                Arc::make_mut(&mut self.files).insert(id, Arc::new(data));
+            }
+            // Bring in the files the new ones load.
+            for id in added {
+                let file = self.files[&id].clone();
+                for load in &file.symbols.loads {
+                    if let Some(target) = self.locate_load(&file.path, &load.path) {
+                        if !self.paths.contains_key(&target)
+                            && !pending.iter().any(|(p, _, _)| p == &target)
+                        {
+                            if let Ok(text) = std::fs::read_to_string(&target) {
+                                pending.push((target, Arc::from(text), false));
+                            }
+                        }
+                    }
+                }
+            }
+            if pending.is_empty() {
+                for p in self.config.prelude() {
+                    if !self.paths.contains_key(&p) && !pending.iter().any(|(q, _, _)| q == &p) {
+                        if let Ok(text) = std::fs::read_to_string(&p) {
+                            pending.push((p, Arc::from(text), false));
+                        }
+                    }
+                }
+            }
+        }
+        self.rebuild();
+    }
+
+    /// Replaces the text of one file. Rebuilds the index only when the definitions or the loads
+    /// of the file change, which keeps typing cheap.
+    pub fn update_file(&mut self, path: PathBuf, text: Arc<str>) {
+        let Some(&id) = self.paths.get(&path) else {
+            self.set_files(vec![(path, text, true)]);
+            return;
+        };
+        let old = self.files[&id].clone();
+        let data = FileData::new(id, path.clone(), text, old.in_workspace);
+        let same_shape = same_symbol_shape(&old.symbols, &data.symbols);
+        let mut extra: Vec<(PathBuf, Arc<str>, bool)> = Vec::new();
+        for l in &data.symbols.loads {
+            if let Some(t) = self.locate_load(&path, &l.path) {
+                if !self.paths.contains_key(&t) && !extra.iter().any(|(p, _, _)| p == &t) {
+                    if let Ok(text) = std::fs::read_to_string(&t) {
+                        extra.push((t, Arc::from(text), false));
+                    }
+                }
+            }
+        }
+        Arc::make_mut(&mut self.files).insert(id, Arc::new(data));
+        if !extra.is_empty() {
+            self.set_files(extra);
+        } else if !same_shape {
+            self.rebuild();
+        }
+    }
+
+    pub fn remove_file(&mut self, path: &Path) {
+        if let Some(id) = Arc::make_mut(&mut self.paths).remove(path) {
+            Arc::make_mut(&mut self.files).remove(&id);
+            self.rebuild();
+        }
+    }
+
+    /// Where `load "name"` written in `from` reads its file: next to `from`, then in the library.
+    pub fn locate_load(&self, from: &Path, name: &str) -> Option<PathBuf> {
+        let mut candidates = Vec::new();
+        let base = from.parent().map(Path::to_path_buf).unwrap_or_default();
+        let mut dirs = vec![base];
+        dirs.extend(self.config.library_dirs());
+        for dir in dirs {
+            let p = dir.join(name);
+            candidates.push(p.clone());
+            if p.extension().is_none_or(|e| e != "ath") {
+                candidates.push(dir.join(format!("{name}.ath")));
+            }
+        }
+        candidates
+            .into_iter()
+            .find(|c| c.is_file())
+            .map(|c| normalize(&c))
+    }
+
+    fn rebuild(&mut self) {
+        let mut index = Index::default();
+        let mut ids: Vec<&FileId> = self.files.keys().collect();
+        ids.sort();
+        for &id in ids {
+            let file = &self.files[&id];
+            for (i, s) in file.symbols.symbols.iter().enumerate() {
+                let sid = SymbolId {
+                    file: id,
+                    index: i as u32,
+                };
+                index
+                    .by_qualified
+                    .entry(s.qualified.clone())
+                    .or_default()
+                    .push(sid);
+                index
+                    .by_last
+                    .entry(last_segment(&s.name).to_string())
+                    .or_default()
+                    .push(sid);
+            }
+        }
+        self.index = Arc::new(index);
+        self.rebuild_graph();
+    }
+
+    fn rebuild_graph(&mut self) {
+        let mut graph = LoadGraph::default();
+        for (&id, file) in self.files.iter() {
+            let targets = file
+                .symbols
+                .loads
+                .iter()
+                .map(|l| {
+                    self.locate_load(&file.path, &l.path)
+                        .and_then(|p| self.paths.get(&p).copied())
+                })
+                .collect();
+            graph.targets.insert(id, targets);
+        }
+        let prelude: Vec<FileId> = self
+            .config
+            .prelude()
+            .iter()
+            .filter_map(|p| self.paths.get(p).copied())
+            .collect();
+        for &id in self.files.keys() {
+            let mut seen = FxHashSet::default();
+            let mut stack = vec![id];
+            stack.extend(prelude.iter().copied());
+            while let Some(f) = stack.pop() {
+                if !seen.insert(f) {
+                    continue;
+                }
+                if let Some(ts) = graph.targets.get(&f) {
+                    stack.extend(ts.iter().flatten().copied());
+                }
+            }
+            let mut opens = Vec::new();
+            let mut files: Vec<&FileId> = seen.iter().collect();
+            files.sort();
+            for f in files {
+                for o in &self.files[f].symbols.opens {
+                    // `open B` inside module `A` may name `A.B` or `B`.
+                    if let Some(m) = &o.module {
+                        opens.push(qualify(Some(m), &o.name));
+                    }
+                    opens.push(o.name.clone());
+                }
+            }
+            opens.sort();
+            opens.dedup();
+            graph.closure.insert(id, Arc::new(seen));
+            graph.opens.insert(id, Arc::new(opens));
+        }
+        self.graph = Arc::new(graph);
+    }
+
+    pub fn closure(&self, file: FileId) -> Arc<FxHashSet<FileId>> {
+        self.graph.closure.get(&file).cloned().unwrap_or_default()
+    }
+
+    pub fn opens(&self, file: FileId) -> Arc<Vec<String>> {
+        self.graph.opens.get(&file).cloned().unwrap_or_default()
+    }
+
+    /// The file a `load` of `file` points to.
+    pub fn load_target(&self, file: FileId, load_index: usize) -> Option<FileId> {
+        self.graph
+            .targets
+            .get(&file)?
+            .get(load_index)
+            .copied()
+            .flatten()
+    }
+
+    pub fn all_files(&self) -> impl Iterator<Item = &Arc<FileData>> {
+        self.files.values()
+    }
+
+    pub fn symbol_kind(&self, id: SymbolId) -> Option<SymbolKind> {
+        self.symbol(id).map(|s| s.kind)
+    }
+}
+
+fn same_symbol_shape(a: &FileSymbols, b: &FileSymbols) -> bool {
+    a.loads.len() == b.loads.len()
+        && a.loads.iter().zip(&b.loads).all(|(x, y)| x.path == y.path)
+        && a.opens == b.opens
+        && a.symbols.len() == b.symbols.len()
+        && a.symbols
+            .iter()
+            .zip(&b.symbols)
+            .all(|(x, y)| x.qualified == y.qualified && x.kind == y.kind && x.name == y.name)
+}
+
+/// Removes `.` and `..` components without touching the file system.
+pub fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}

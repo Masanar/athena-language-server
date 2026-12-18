@@ -1,0 +1,208 @@
+//! Tests over small multi-file projects written to a temporary directory. `$0` marks the cursor.
+
+use std::{path::PathBuf, sync::Arc};
+
+use crate::{
+    navigation::{find_references, goto_definition},
+    world::{Config, FileId, World},
+    TextSize,
+};
+
+struct Fixture {
+    world: World,
+    dir: PathBuf,
+    cursor: Option<(FileId, TextSize)>,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn fixture(files: &[(&str, &str)]) -> Fixture {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "athena-analysis-test-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut changes = Vec::new();
+    let mut cursor = None;
+    for (name, text) in files {
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let (text, off) = match text.find("$0") {
+            Some(i) => (text.replace("$0", ""), Some(i)),
+            None => (text.to_string(), None),
+        };
+        std::fs::write(&path, &text).unwrap();
+        if let Some(o) = off {
+            cursor = Some((path.clone(), TextSize::from(o as u32)));
+        }
+        changes.push((path, Arc::from(text), true));
+    }
+    let mut world = World::new(Config::default());
+    world.set_files(changes);
+    let cursor = cursor.map(|(p, o)| (world.file_id(&p).unwrap(), o));
+    Fixture { world, dir, cursor }
+}
+
+/// The text of each definition found from the cursor, as `file:text`.
+fn defs(f: &Fixture) -> Vec<String> {
+    let (file, off) = f.cursor.unwrap();
+    let (_, targets) = goto_definition(&f.world, file, off).unwrap();
+    targets
+        .iter()
+        .map(|t| {
+            let d = f.world.file(t.file).unwrap();
+            format!("{}:{}", d.file_name(), &d.text[t.focus_range])
+        })
+        .collect()
+}
+
+fn def_line(f: &Fixture) -> Vec<u32> {
+    let (file, off) = f.cursor.unwrap();
+    let (_, targets) = goto_definition(&f.world, file, off).unwrap();
+    targets
+        .iter()
+        .map(|t| {
+            let d = f.world.file(t.file).unwrap();
+            d.line_index.line_col(&d.text, t.focus_range.start()).line
+        })
+        .collect()
+}
+
+#[test]
+fn global_through_load_and_module() {
+    let f = fixture(&[
+        (
+            "pid.ath",
+            "datatype Pid := (pid N)\nmodule PID {\ndeclare <: [Pid Pid] -> Boolean\n}\n",
+        ),
+        (
+            "use.ath",
+            "load \"pid\"\ndefine x := (forall p q . p PID.$0< q)\n",
+        ),
+    ]);
+    assert_eq!(defs(&f), vec!["pid.ath:<"]);
+}
+
+#[test]
+fn opened_module_and_module_prefix() {
+    let f = fixture(&[
+        (
+            "a.ath",
+            "module A {\n  define f := 1\n  module B { define g := f }\n}\n",
+        ),
+        ("b.ath", "load \"a\"\nopen A\ndefine h := B.$0g\n"),
+    ]);
+    assert_eq!(defs(&f), vec!["a.ath:g"]);
+    let f = fixture(&[(
+        "a.ath",
+        "module A {\n  define f := 1\n  module B { define g := $0f }\n}\n",
+    )]);
+    assert_eq!(defs(&f), vec!["a.ath:f"]);
+}
+
+#[test]
+fn extend_module_sees_module_names() {
+    let f = fixture(&[
+        ("a.ath", "module D {\n  define f := 1\n}\n"),
+        (
+            "b.ath",
+            "load \"a\"\nextend-module D {\n  define g := $0f\n}\n",
+        ),
+    ]);
+    assert_eq!(defs(&f), vec!["a.ath:f"]);
+}
+
+#[test]
+fn locals() {
+    let src = "conclude t := (forall m . m = m)\n  pick-any m:N\n    assume h := (m = m)\n      let {a := h; [b c] := [a a]}\n        (!claim $0h)\n";
+    let f = fixture(&[("t.ath", src)]);
+    assert_eq!(def_line(&f), vec![2]);
+
+    let src = "define s := (forall x y . x = $0y)\n";
+    let f = fixture(&[("t.ath", src)]);
+    assert_eq!(defs(&f), vec!["t.ath:y"]);
+
+    let src = "define r := let {a := 1; [b c] := [a 2]} (f $0c b)\n";
+    let f = fixture(&[("t.ath", src)]);
+    assert_eq!(defs(&f), vec!["t.ath:c"]);
+
+    // A let binding is not visible in its own value.
+    let src = "define a := 0\ndefine r := let {a := $0a} a\n";
+    let f = fixture(&[("t.ath", src)]);
+    assert_eq!(def_line(&f), vec![0]);
+
+    let src = "define (double x) := (plus x $0x)\n";
+    let f = fixture(&[("t.ath", src)]);
+    assert_eq!(def_line(&f), vec![0]);
+
+    let src = "define w := {\n  h1 := (!claim A);\n  (!both h1 $0h1)\n}\n";
+    let f = fixture(&[("t.ath", src)]);
+    assert_eq!(def_line(&f), vec![1]);
+}
+
+#[test]
+fn patterns_distinguish_constructors_from_variables() {
+    let src = "datatype Nat := zero | (succ Nat)\ndefine f := lambda (n) match n { zero => 0 | (succ m) => $0m }\n";
+    let f = fixture(&[("t.ath", src)]);
+    assert_eq!(def_line(&f), vec![1]);
+    let src = "datatype Nat := zero | (succ Nat)\ndefine f := lambda (n) match n { $0zero => 0 | (succ m) => m }\n";
+    let f = fixture(&[("t.ath", src)]);
+    assert_eq!(defs(&f), vec!["t.ath:zero"]);
+    let src = "datatype Nat := zero | (succ Nat)\ndefine f := lambda (n) match n { zero => 0 | ($0succ m) => m }\n";
+    let f = fixture(&[("t.ath", src)]);
+    assert_eq!(defs(&f), vec!["t.ath:succ"]);
+}
+
+#[test]
+fn latest_redefinition_wins() {
+    let src = "define goal := 1\ndefine goal := 2\ndefine x := $0goal\ndefine goal := 3\n";
+    let f = fixture(&[("t.ath", src)]);
+    assert_eq!(def_line(&f), vec![1]);
+}
+
+#[test]
+fn load_closure_is_preferred() {
+    let f = fixture(&[
+        ("lib.ath", "define k := 1\n"),
+        ("copy/lib.ath", "define k := 1\n"),
+        ("main.ath", "load \"lib\"\ndefine x := $0k\n"),
+    ]);
+    assert_eq!(defs(&f).len(), 1);
+}
+
+#[test]
+fn references_across_files() {
+    let f = fixture(&[
+        ("a.ath", "module A { define $0f := 1 }\n"),
+        ("b.ath", "load \"a\"\nopen A\ndefine g := (f A.f)\n"),
+        ("c.ath", "define f := 2\ndefine h := f\n"),
+    ]);
+    let (file, off) = f.cursor.unwrap();
+    let refs = find_references(&f.world, file, off, true);
+    let names: Vec<String> = refs
+        .iter()
+        .map(|r| {
+            let d = f.world.file(r.file).unwrap();
+            format!("{}:{}", d.file_name(), &d.text[r.range])
+        })
+        .collect();
+    assert_eq!(names, vec!["a.ath:f", "b.ath:f", "b.ath:A.f"]);
+}
+
+#[test]
+fn rename_local_and_global() {
+    let f = fixture(&[
+        ("a.ath", "define $0f := 1\n"),
+        ("b.ath", "load \"a\"\ndefine g := (f f)\n"),
+    ]);
+    let (file, off) = f.cursor.unwrap();
+    let edits = crate::navigation::rename(&f.world, file, off, "ff").unwrap();
+    assert_eq!(edits.len(), 3);
+}

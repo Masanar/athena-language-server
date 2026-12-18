@@ -5,7 +5,14 @@
 //! tree followed by a lookup in a workspace-wide index of global symbols (see `resolve`).
 
 pub mod line_index;
+pub mod navigation;
+pub mod resolve;
 pub mod symbols;
 pub mod syntax_util;
+pub mod world;
 
 pub use syntax::{TextRange, TextSize};
+pub use world::{Config, FileData, FileId, SymbolId, World};
+
+#[cfg(test)]
+mod tests;
