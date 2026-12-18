@@ -6,7 +6,7 @@
 //! prefixes of the enclosing modules, then with the modules opened, preferring files reachable
 //! through `load` from the current file.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::Arc};
 
 use rustc_hash::FxHashMap;
 use syntax::{SyntaxKind, SyntaxKind::*, SyntaxNode, SyntaxToken, TextRange, TextSize};
@@ -14,7 +14,7 @@ use syntax::{SyntaxKind, SyntaxKind::*, SyntaxNode, SyntaxToken, TextRange, Text
 use crate::{
     symbols::SymbolKind,
     syntax_util::*,
-    world::{FileData, FileId, SymbolId, World},
+    world::{FileData, FileId, SymbolId, Timeline, World},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -106,6 +106,8 @@ pub struct Resolver<'w> {
     pub file: &'w FileData,
     /// Global candidates by (name, enclosing module).
     cache: RefCell<FxHashMap<CacheKey, Vec<SymbolId>>>,
+    timeline: std::cell::OnceCell<Arc<Timeline>>,
+    item_offsets: std::cell::OnceCell<Vec<TextSize>>,
 }
 
 type CacheKey = (String, Option<String>);
@@ -118,6 +120,8 @@ impl<'w> Resolver<'w> {
             world,
             file,
             cache: RefCell::default(),
+            timeline: std::cell::OnceCell::new(),
+            item_offsets: std::cell::OnceCell::new(),
         }
     }
 
@@ -513,11 +517,82 @@ impl<'w> Resolver<'w> {
     }
 
     /// The global symbols `text` names when used at `at`.
+    /// The global symbol `text` names when used at `at`. Within each scope, innermost module
+    /// first, the binding made last before the use wins, as Athena executes the file: a
+    /// definition, or an `open` that brings in the definitions its module had at that moment.
+    /// Names that this order cannot place fall back to `resolve_global_legacy`.
     pub fn resolve_global(&self, text: &str, at: &SyntaxNode) -> Vec<SymbolId> {
         // Built-ins such as `=` or `mp` are defined in no file: nothing to look for.
         if !self.world.index.by_last.contains_key(last_segment(text)) {
             return Vec::new();
         }
+        if let Some(id) = self.resolve_in_order(text, at) {
+            return vec![id];
+        }
+        self.resolve_global_legacy(text, at)
+    }
+
+    fn timeline(&self) -> &Arc<Timeline> {
+        self.timeline
+            .get_or_init(|| self.world.timeline(self.file.id))
+    }
+
+    fn resolve_in_order(&self, text: &str, at: &SyntaxNode) -> Option<SymbolId> {
+        let tl = self.timeline();
+        let offsets = self.item_offsets.get_or_init(|| {
+            self.file
+                .symbols
+                .items()
+                .into_iter()
+                .map(|(o, _)| o)
+                .collect()
+        });
+        let now = tl.time_at(offsets, at.text_range().start())?;
+        let index = &self.world.index;
+        // The definition of `name` made last at or before `before`.
+        let latest = |name: &str, before: u32| -> Option<(u32, SymbolId)> {
+            index
+                .by_qualified
+                .get(name)?
+                .iter()
+                .filter(|id| self.world.symbol_kind(**id) != Some(SymbolKind::ModuleExtension))
+                .filter_map(|id| tl.sym_time.get(id).map(|&t| (t, *id)))
+                .filter(|(t, _)| *t <= before)
+                .max_by_key(|(t, _)| *t)
+        };
+        let module = module_path(at);
+        for scope in module_prefixes(module.as_deref()) {
+            let mut best = latest(&qualify(Some(&scope), text), now);
+            // The latest `open` that provides the name wins over earlier ones. A later `open` of
+            // the same module sees at least what an earlier one saw, so only the last `open` of
+            // each module counts.
+            let events = tl.opens.get(&scope).map(Vec::as_slice).unwrap_or(&[]);
+            let upto = events.partition_point(|e| e.time <= now);
+            let mut seen: Vec<&str> = Vec::new();
+            for ev in events[..upto].iter().rev() {
+                if best.is_some_and(|(t, _)| t >= ev.time) {
+                    break;
+                }
+                if seen.contains(&ev.target.as_str()) {
+                    continue;
+                }
+                seen.push(&ev.target);
+                // `open` copies the bindings the module has at that moment.
+                if let Some((_, id)) = latest(&qualify(Some(&ev.target), text), ev.time - 1) {
+                    best = Some((ev.time, id));
+                    break;
+                }
+            }
+            if let Some((_, id)) = best {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    /// The resolution used before the load order was modelled, and still used for names the
+    /// order cannot place (no definition before the use in the files this file loads).
+    pub fn resolve_global_legacy(&self, text: &str, at: &SyntaxNode) -> Vec<SymbolId> {
         let module = module_path(at);
         let key = (text.to_string(), module.clone());
         let cached = self.cache.borrow().get(&key).cloned();

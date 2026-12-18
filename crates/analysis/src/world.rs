@@ -156,6 +156,47 @@ pub struct LoadGraph {
     pub opens: FxHashMap<FileId, Arc<Vec<String>>>,
 }
 
+/// An `open` as Athena executes it, at a point of a timeline.
+#[derive(Debug, Clone)]
+pub struct OpenEvent {
+    pub time: u32,
+    /// The module whose scope the `open` changes (`""` for the top level).
+    pub scope: String,
+    /// The module opened: `scope.M` (or an enclosing prefix) when such a module exists at that
+    /// time, else `M` as written.
+    pub target: String,
+}
+
+/// The order in which Athena executes the definitions and `open`s reached from one file: the
+/// prelude first, then the file, with each `load` replaced by the loaded file the first time it
+/// is loaded (Athena skips a file it has already loaded).
+#[derive(Debug, Default)]
+pub struct Timeline {
+    pub sym_time: FxHashMap<SymbolId, u32>,
+    /// By scope, in time order.
+    pub opens: FxHashMap<String, Vec<OpenEvent>>,
+    /// The time of each item of the root file (see `FileSymbols::items`), in item order.
+    pub own_times: Vec<u32>,
+    /// The time at which the root file starts.
+    pub start: u32,
+}
+
+impl Timeline {
+    /// The time of a use at `offset` of the root file: right after the last item before it.
+    /// `offsets` are the offsets of the items of the root file, in order.
+    pub fn time_at(&self, offsets: &[syntax::TextSize], offset: syntax::TextSize) -> Option<u32> {
+        if offsets.len() != self.own_times.len() {
+            return None;
+        }
+        let k = offsets.partition_point(|o| *o < offset);
+        Some(if k == 0 {
+            self.start
+        } else {
+            self.own_times[k - 1]
+        })
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct World {
     pub files: Arc<FxHashMap<FileId, Arc<FileData>>>,
@@ -163,6 +204,8 @@ pub struct World {
     pub index: Arc<Index>,
     pub graph: Arc<LoadGraph>,
     pub config: Arc<Config>,
+    /// Timelines computed so far, by root file. Replaced whenever the index is rebuilt.
+    timelines: Arc<std::sync::Mutex<FxHashMap<FileId, Arc<Timeline>>>>,
     next_id: u32,
 }
 
@@ -320,6 +363,7 @@ impl World {
             }
         }
         self.index = Arc::new(index);
+        self.timelines = Arc::default();
         self.rebuild_graph();
     }
 
@@ -375,6 +419,119 @@ impl World {
         self.graph = Arc::new(graph);
     }
 
+    pub fn timeline(&self, root: FileId) -> Arc<Timeline> {
+        if let Some(t) = self
+            .timelines
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&root).cloned())
+        {
+            return t;
+        }
+        let t = Arc::new(self.build_timeline(root));
+        if let Ok(mut m) = self.timelines.lock() {
+            m.insert(root, t.clone());
+        }
+        t
+    }
+
+    fn build_timeline(&self, root: FileId) -> Timeline {
+        struct Walk<'a> {
+            world: &'a World,
+            root: FileId,
+            time: u32,
+            seen: FxHashSet<FileId>,
+            out: Timeline,
+        }
+        impl Walk<'_> {
+            fn visit(&mut self, file: FileId, depth: usize) {
+                if depth > 200 || !self.seen.insert(file) {
+                    return;
+                }
+                let Some(data) = self.world.files.get(&file).cloned() else {
+                    return;
+                };
+                if file == self.root {
+                    self.out.start = self.time;
+                }
+                for (_, item) in data.symbols.items() {
+                    match item {
+                        symbols::Item::Load(i) => {
+                            if let Some(t) = self.world.load_target(file, i) {
+                                self.visit(t, depth + 1);
+                            }
+                            self.time += 1;
+                        }
+                        symbols::Item::Symbol(i) => {
+                            self.time += 1;
+                            self.out.sym_time.insert(
+                                SymbolId {
+                                    file,
+                                    index: i as u32,
+                                },
+                                self.time,
+                            );
+                        }
+                        symbols::Item::Open(i) => {
+                            self.time += 1;
+                            let o = &data.symbols.opens[i];
+                            let scope = o.module.clone().unwrap_or_default();
+                            let target = self.open_target(&scope, &o.name);
+                            self.out
+                                .opens
+                                .entry(scope.clone())
+                                .or_default()
+                                .push(OpenEvent {
+                                    time: self.time,
+                                    scope,
+                                    target,
+                                });
+                        }
+                    }
+                    if file == self.root {
+                        self.out.own_times.push(self.time);
+                    }
+                }
+            }
+        }
+        impl Walk<'_> {
+            fn open_target(&self, scope: &str, name: &str) -> String {
+                let scope = Some(scope).filter(|s| !s.is_empty());
+                for p in crate::syntax_util::module_prefixes(scope) {
+                    let q = qualify(Some(&p), name);
+                    let exists = self.world.index.by_qualified.get(&q).is_some_and(|ids| {
+                        ids.iter().any(|id| {
+                            matches!(
+                                self.world.symbol_kind(*id),
+                                Some(SymbolKind::Module | SymbolKind::ModuleExtension)
+                            ) && self.out.sym_time.contains_key(id)
+                        })
+                    });
+                    if exists {
+                        return q;
+                    }
+                }
+                name.to_string()
+            }
+        }
+        let mut w = Walk {
+            world: self,
+            root,
+            time: 0,
+            seen: FxHashSet::default(),
+            out: Timeline::default(),
+        };
+        for p in self.config.prelude() {
+            if let Some(&id) = self.paths.get(&p) {
+                if id != root {
+                    w.visit(id, 0);
+                }
+            }
+        }
+        w.visit(root, 0);
+        w.out
+    }
+
     pub fn closure(&self, file: FileId) -> Arc<FxHashSet<FileId>> {
         self.graph.closure.get(&file).cloned().unwrap_or_default()
     }
@@ -402,15 +559,18 @@ impl World {
     }
 }
 
+/// Two versions of a file with the same definitions, opens and loads, in the same order, give
+/// the same index, load graph and timelines.
 fn same_symbol_shape(a: &FileSymbols, b: &FileSymbols) -> bool {
-    a.loads.len() == b.loads.len()
-        && a.loads.iter().zip(&b.loads).all(|(x, y)| x.path == y.path)
-        && a.opens == b.opens
-        && a.symbols.len() == b.symbols.len()
+    a.item_signature() == b.item_signature()
+        && a.opens
+            .iter()
+            .zip(&b.opens)
+            .all(|(x, y)| x.module == y.module)
         && a.symbols
             .iter()
             .zip(&b.symbols)
-            .all(|(x, y)| x.qualified == y.qualified && x.kind == y.kind && x.name == y.name)
+            .all(|(x, y)| x.name == y.name)
 }
 
 /// Removes `.` and `..` components without touching the file system.

@@ -251,6 +251,64 @@ fn analyze(dir: &Path) {
             }
         }
     }
+    // How often the load order changes the answer of the earlier rule (enclosing modules, then
+    // top level, then opened modules in alphabetical order, the last definition per file).
+    let start_cmp = Instant::now();
+    let mut global_uses = 0usize;
+    let mut changed = 0usize;
+    let mut changed_kinds: HashMap<(String, String, String), (usize, String)> = HashMap::new();
+    let describe = |ids: &[analysis::SymbolId]| -> String {
+        ids.iter()
+            .map(|id| {
+                let f = world.file(id.file).unwrap();
+                let s = world.symbol(*id).unwrap();
+                let lc = f.line_index.line_col(&f.text, s.name_range.start());
+                format!("{} ({}:{})", s.qualified, f.file_name(), lc.line + 1)
+            })
+            .collect::<Vec<_>>()
+            .join(" / ")
+    };
+    for f in world.all_files().filter(|f| f.in_workspace) {
+        let r = analysis::resolve::Resolver::new(&world, f);
+        for node in f.root().descendants() {
+            if node.kind() != SyntaxKind::NAME_REF {
+                continue;
+            }
+            let Some(t) = ident_text(&node) else { continue };
+            if t == "." || analysis::syntax_util::is_number(&t) {
+                continue;
+            }
+            let d = r.resolve_name_ref(&node);
+            if !d
+                .iter()
+                .all(|d| matches!(d, analysis::resolve::Def::Global(_)))
+                || d.is_empty()
+            {
+                continue;
+            }
+            global_uses += 1;
+            let new = r.resolve_global(&t, &node);
+            let old = r.resolve_global_legacy(&t, &node);
+            if new != old {
+                changed += 1;
+                let lc = f.line_index.line_col(&f.text, node.text_range().start());
+                let e = changed_kinds
+                    .entry((t.clone(), describe(&old), describe(&new)))
+                    .or_insert((0, format!("{}:{}", f.path.display(), lc.line + 1)));
+                e.0 += 1;
+            }
+        }
+    }
+    println!(
+        "load order: {changed} of {global_uses} uses of global names resolve differently from the earlier rule ({:?})",
+        start_cmp.elapsed()
+    );
+    let mut kinds: Vec<_> = changed_kinds.into_iter().collect();
+    kinds.sort_by_key(|(_, (n, _))| std::cmp::Reverse(*n));
+    for ((t, old, new), (n, at)) in kinds {
+        println!("  {n:5} `{t}` first at {at}\n        before: {old}\n        now:    {new}");
+    }
+
     let missing: usize = unresolved.values().sum();
     println!(
         "resolved {} of {} identifier uses ({} with several definitions) in {:?}",

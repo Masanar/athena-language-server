@@ -100,6 +100,8 @@ pub struct Open {
     pub name: String,
     /// The module in which the `open` is written.
     pub module: Option<String>,
+    /// The range of the `open` directive.
+    pub range: TextRange,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -311,6 +313,29 @@ impl Collector {
                     self.overload(&pair, s, module, parent);
                 }
             }
+            // `(load-file "f.ath")` at statement level loads like `load` (the library uses it).
+            APPLICATION_EXPR => {
+                let mut parts = s.children();
+                let head = parts.next().filter(|h| h.kind() == IDENT_EXPR);
+                let is_load_file = head
+                    .and_then(|h| first_child_of_kind(&h, NAME_REF))
+                    .and_then(|n| ident_text(&n))
+                    .is_some_and(|t| t == "load-file");
+                if is_load_file {
+                    let string = parts
+                        .next()
+                        .into_iter()
+                        .flat_map(|a| a.descendants_with_tokens())
+                        .filter_map(|e| e.into_token())
+                        .find(|t| t.kind() == STRING);
+                    if let Some(t) = string {
+                        self.out.loads.push(Load {
+                            path: t.text().trim_matches('"').to_string(),
+                            range: t.text_range(),
+                        });
+                    }
+                }
+            }
             LOAD_DIR => {
                 if let Some(t) = s
                     .children_with_tokens()
@@ -331,6 +356,7 @@ impl Collector {
                         self.out.opens.push(Open {
                             name,
                             module: module.map(str::to_string),
+                            range: s.text_range(),
                         });
                     }
                 }
@@ -514,6 +540,53 @@ impl Collector {
             parent,
             detail,
         );
+    }
+}
+
+/// The things of a file that matter to the order in which Athena binds names, in the order it
+/// reads them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Item {
+    Symbol(usize),
+    Open(usize),
+    Load(usize),
+}
+
+impl FileSymbols {
+    pub fn items(&self) -> Vec<(syntax::TextSize, Item)> {
+        let mut v: Vec<(syntax::TextSize, Item)> = Vec::new();
+        v.extend(
+            self.symbols
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (s.name_range.start(), Item::Symbol(i))),
+        );
+        v.extend(
+            self.opens
+                .iter()
+                .enumerate()
+                .map(|(i, o)| (o.range.start(), Item::Open(i))),
+        );
+        v.extend(
+            self.loads
+                .iter()
+                .enumerate()
+                .map(|(i, l)| (l.range.start(), Item::Load(i))),
+        );
+        v.sort_by_key(|(o, _)| *o);
+        v
+    }
+
+    /// What the items are, without positions: equal signatures give equal timelines.
+    pub fn item_signature(&self) -> Vec<(u8, &str, SymbolKind)> {
+        self.items()
+            .into_iter()
+            .map(|(_, it)| match it {
+                Item::Symbol(i) => (0, self.symbols[i].qualified.as_str(), self.symbols[i].kind),
+                Item::Open(i) => (1, self.opens[i].name.as_str(), SymbolKind::Module),
+                Item::Load(i) => (2, self.loads[i].path.as_str(), SymbolKind::Module),
+            })
+            .collect()
     }
 }
 

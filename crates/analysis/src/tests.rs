@@ -250,3 +250,89 @@ fn semantic_tokens_classify() {
     let toks = crate::semantic::semantic_tokens(&f.world, file);
     assert!(toks.len() >= 6, "{toks:?}");
 }
+
+/// The value Athena 1.6.1 printed for each of these files (checked 2026-12-17) is the module of
+/// the definition the cursor must resolve to.
+fn resolves_to_line(src: &str) -> u32 {
+    let f = fixture(&[("t.ath", src)]);
+    let lines = def_line(&f);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    lines[0]
+}
+
+#[test]
+fn open_after_top_level_definition_wins() {
+    // Athena prints M.
+    let src = "module M { define x := 1 }\ndefine x := 2\nopen M\ndefine u := $0x\n";
+    assert_eq!(resolves_to_line(src), 0);
+}
+
+#[test]
+fn top_level_definition_after_open_wins() {
+    // Athena prints top.
+    let src = "module M { define x := 1 }\nopen M\ndefine x := 2\ndefine u := $0x\n";
+    assert_eq!(resolves_to_line(src), 2);
+}
+
+#[test]
+fn later_open_wins() {
+    // Athena prints A.
+    let src =
+        "module A { define x := 1 }\nmodule B { define x := 2 }\nopen B\nopen A\ndefine u := $0x\n";
+    assert_eq!(resolves_to_line(src), 0);
+}
+
+#[test]
+fn open_inside_module_stays_inside() {
+    // Athena prints M inside K, top outside.
+    let src = "module M { define x := 1 }\ndefine x := 2\nmodule K { open M\n define u := $0x }\n";
+    assert_eq!(resolves_to_line(src), 0);
+    let src = "module M { define x := 1 }\ndefine x := 2\nmodule K { open M }\ndefine u := $0x\n";
+    assert_eq!(resolves_to_line(src), 1);
+}
+
+#[test]
+fn open_copies_the_module_at_that_moment() {
+    // Athena prints M, not M2.
+    let src =
+        "module M { define x := 1 }\nopen M\nextend-module M { define x := 2 }\ndefine u := $0x\n";
+    assert_eq!(resolves_to_line(src), 0);
+}
+
+#[test]
+fn open_inside_module_shadows_its_earlier_definitions() {
+    // Athena prints M.
+    let src = "module K { define x := 1 }\nmodule M { define x := 2 }\nextend-module K { open M\n define u := $0x }\n";
+    assert_eq!(resolves_to_line(src), 1);
+}
+
+#[test]
+fn module_scope_comes_before_top_level_open() {
+    // Athena prints K.
+    let src = "module M { define x := 1 }\nopen M\nmodule K { define x := 2 }\nextend-module K { define u := $0x }\n";
+    assert_eq!(resolves_to_line(src), 2);
+}
+
+#[test]
+fn open_persists_across_extension_blocks() {
+    // Athena prints M.
+    let src = "module M { define x := 1 }\nmodule K { define y := 1 }\nextend-module K { open M }\nextend-module K { define u := $0x }\n";
+    assert_eq!(resolves_to_line(src), 0);
+}
+
+#[test]
+fn order_follows_loads() {
+    // b.ath opens M after loading a.ath, whose top-level x comes earlier.
+    let f = fixture(&[
+        ("m.ath", "module M { define x := 1 }\n"),
+        ("a.ath", "define x := 2\n"),
+        ("b.ath", "load \"m\"\nload \"a\"\nopen M\ndefine u := $0x\n"),
+    ]);
+    assert_eq!(defs(&f), vec!["m.ath:x"]);
+    let f = fixture(&[
+        ("m.ath", "module M { define x := 1 }\n"),
+        ("a.ath", "define x := 2\n"),
+        ("b.ath", "load \"m\"\nopen M\nload \"a\"\ndefine u := $0x\n"),
+    ]);
+    assert_eq!(defs(&f), vec!["a.ath:x"]);
+}
