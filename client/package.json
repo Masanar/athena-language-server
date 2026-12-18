@@ -1,16 +1,18 @@
 {
     "name": "athena-language-support-vscode",
-    "description": "A language server client for the Athena proof language",
+    "description": "Athena proof language: go to definition, references, hover, outline, completion, rename, semantic highlighting and on-demand checking",
     "author": "Nathan Whitaker (nathanwhit), Athena Foundation",
     "license": "(MIT OR Apache-2.0)",
     "licenses": [],
-    "version": "1.0.0",
+    "version": "0.2.0",
     "repository": {
         "type": "git",
         "url": "https://github.com/nathanwhit/athena-language-server"
     },
     "publisher": "athena-foundation",
-    "categories": [],
+    "categories": [
+        "Programming Languages"
+    ],
     "keywords": [
         "multi-root ready"
     ],
@@ -19,7 +21,7 @@
     },
     "activationEvents": [
         "onLanguage:athena",
-        "onLanguage:ath"
+        "workspaceContains:**/*.ath"
     ],
     "main": "./out/main",
     "contributes": {
@@ -46,8 +48,47 @@
         ],
         "configuration": {
             "type": "object",
-            "title": "Athena language server",
+            "title": "Athena",
             "properties": {
+                "athena.home": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "default": null,
+                    "markdownDescription": "The Athena installation (`ATHENA_HOME`), used to resolve library loads such as `load \"nat-less\"`. When empty, the server uses the `ATHENA_HOME` environment variable, then the directory of `athena` on `PATH`."
+                },
+                "athena.index.exclude": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "default": [],
+                    "markdownDescription": "Glob patterns of `.ath` files not to index (relative to the workspace folder), in addition to the files ignored by git, e.g. `**/vm-runs/**`."
+                },
+                "athena.codeLens.references": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Show the number of references above each definition."
+                },
+                "athena.server.path": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "default": null,
+                    "markdownDescription": "Path of the `athena-language-server` binary. When empty, the copy bundled with the extension is used, then `PATH`."
+                },
+                "athena.check.command": {
+                    "type": "string",
+                    "default": "athena",
+                    "markdownDescription": "The Athena executable used by **Athena: Check Current File**. The default `athena` is looked up in `athena.home`, then on `PATH`."
+                },
+                "athena.check.timeout": {
+                    "type": "number",
+                    "default": 300,
+                    "description": "Seconds after which Athena: Check Current File stops Athena."
+                },
                 "athena-language-server.trace.server": {
                     "scope": "window",
                     "type": "string",
@@ -58,60 +99,106 @@
                     ],
                     "default": "off",
                     "description": "Traces the communication between VS Code and the language server."
-                },
-                "athena-language-server.wip_goto_definition_enable": {
-                    "type": "boolean",
-                    "default": false,
-                    "description": "Enable WIP goto definition support. May be incomplete and buggy. Not recommended for use."
-                },
-                "athena-language-server.wip_full_semantic_tokens_enable": {
-                    "type": "boolean",
-                    "default": false,
-                    "description": "Enable WIP full semantic tokens support. May be incomplete and buggy and slow. Not recommended for use."
                 }
             }
         },
         "menus": {
             "commandPalette": [
                 {
+                    "command": "athena.checkFile",
+                    "when": "editorLangId == athena"
+                },
+                {
                     "command": "athena-language-server.syntaxTree",
-                    "when": "inAthenaProject"
+                    "when": "editorLangId == athena"
+                },
+                {
+                    "command": "athena.showReferences",
+                    "when": "false"
                 }
             ]
         },
         "commands": [
             {
+                "command": "athena.checkFile",
+                "title": "Check Current File with Athena",
+                "category": "Athena"
+            },
+            {
+                "command": "athena.restartServer",
+                "title": "Restart Language Server",
+                "category": "Athena"
+            },
+            {
                 "command": "athena-language-server.syntaxTree",
                 "title": "Show Syntax Tree",
                 "category": "Athena (debug)"
+            },
+            {
+                "command": "athena.showReferences",
+                "title": "Show References",
+                "category": "Athena"
             }
-        ]
+        ],
+        "semanticTokenTypes": [
+            {
+                "id": "theorem",
+                "superType": "function",
+                "description": "The name of a proved sentence (conclude name := ...)."
+            },
+            {
+                "id": "axiom",
+                "superType": "macro",
+                "description": "The name of an asserted sentence (assert name := ...)."
+            },
+            {
+                "id": "hypothesis",
+                "superType": "parameter",
+                "description": "An assumption or a named proof step."
+            }
+        ],
+        "semanticTokenScopes": [
+            {
+                "language": "athena",
+                "scopes": {
+                    "theorem": [
+                        "entity.name.function.theorem.athena"
+                    ],
+                    "axiom": [
+                        "entity.name.function.axiom.athena"
+                    ],
+                    "hypothesis": [
+                        "variable.parameter.hypothesis.athena"
+                    ]
+                }
+            }
+        ],
+        "configurationDefaults": {
+            "[athena]": {
+                "editor.semanticHighlighting.enabled": true
+            }
+        }
     },
     "scripts": {
         "vscode:prepublish": "npm run esbuild-base -- --minify",
-        "compile": "tsc -b",
-        "watch": "npm run esbuild-watch",
+        "compile": "tsc -p ./ --noEmit",
         "esbuild-base": "esbuild ./src/extension.ts --bundle --outfile=out/main.js --external:vscode --format=cjs --platform=node",
         "esbuild": "npm run esbuild-base -- --sourcemap",
-        "esbuild-watch": "npm run esbuild-base -- --sourcemap --watch",
-        "lint": "eslint src --ext .ts,.tsx",
-        "test": "sh ./scripts/e2e.sh",
+        "lint": "eslint src --ext .ts",
         "package": "vsce package -o athena-language-server.vsix"
     },
     "devDependencies": {
-        "@types/mocha": "^9.1.0",
         "@types/node": "^16.11.7",
         "@types/vscode": "^1.75.1",
         "@typescript-eslint/eslint-plugin": "^5.54.0",
         "@typescript-eslint/parser": "^5.54.0",
-        "@vscode/test-electron": "^2.2.3",
         "esbuild": "^0.17.11",
         "eslint": "^8.35.0",
-        "mocha": "^9.2.1",
         "typescript": "^4.9.5",
-        "vsce": "^2.9.2"
+        "vsce": "^2.15.0"
     },
     "dependencies": {
         "vscode-languageclient": "^8.1.0"
-    }
+    },
+    "displayName": "Athena (language server)"
 }

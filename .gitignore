@@ -5,6 +5,7 @@
 client/out
 client/.vscode-test
 client/*.vsix
+client/server/
 *.py
 
 *.txt
