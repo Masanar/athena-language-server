@@ -10,9 +10,18 @@ use xshell::cmd;
 
 #[derive(clap::Parser)]
 enum Cli {
-    RegressionTest { path: PathBuf },
+    RegressionTest {
+        path: PathBuf,
+    },
     FindDeadSyntaxKinds,
-    DumpSyntaxTree { path: PathBuf },
+    DumpSyntaxTree {
+        path: PathBuf,
+    },
+    /// Loads every `.ath` file under a directory, resolves every identifier and reports the
+    /// names left unresolved and the time taken. ATHENA_HOME locates the library.
+    Analyze {
+        path: PathBuf,
+    },
 }
 #[derive(clap::Args)]
 struct RegressionTestArgs {}
@@ -146,12 +155,14 @@ fn main() -> color_eyre::Result<()> {
             }
             println!("{:?}", dead);
         }
+        Cli::Analyze { path } => analyze(&path),
         Cli::DumpSyntaxTree { path } => {
             let contents = std::fs::read_to_string(path)?;
             let start = Instant::now();
-            let _parsed = syntax::SourceFile::parse(&contents);
+            let parsed = syntax::SourceFile::parse(&contents);
             let elapsed = start.elapsed();
-            println!("Parsed in {:?}", elapsed);
+            eprintln!("Parsed in {:?}", elapsed);
+            println!("{}", parsed.debug_dump());
             // for p in parsed.tree().stmts() {
             //     match p {
             //         syntax::ast::Stmt::DirStmt(dir) => {
@@ -166,4 +177,92 @@ fn main() -> color_eyre::Result<()> {
     }
 
     Ok(())
+}
+
+fn ath_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().to_string();
+        if p.is_dir() {
+            if !matches!(name.as_str(), ".git" | "_build" | "node_modules" | "target") {
+                ath_files(&p, out);
+            }
+        } else if name.ends_with(".ath") {
+            out.push(p);
+        }
+    }
+}
+
+fn analyze(dir: &Path) {
+    use analysis::{syntax_util::ident_text, World};
+    use std::{collections::HashMap, sync::Arc};
+
+    let config = analysis::Config {
+        athena_home: env::var_os("ATHENA_HOME").map(PathBuf::from),
+    };
+    let mut files = Vec::new();
+    ath_files(dir, &mut files);
+    let start = Instant::now();
+    let changes = files
+        .iter()
+        .filter_map(|p| {
+            let text = std::fs::read_to_string(p).ok()?;
+            Some((analysis::world::normalize(p), Arc::<str>::from(text), true))
+        })
+        .collect();
+    let mut world = World::new(config);
+    world.set_files(changes);
+    println!(
+        "indexed {} files ({} in the directory) in {:?}",
+        world.files.len(),
+        files.len(),
+        start.elapsed()
+    );
+
+    let start = Instant::now();
+    let mut total = 0usize;
+    let mut unresolved: HashMap<String, usize> = HashMap::new();
+    let mut examples: HashMap<String, Vec<String>> = HashMap::new();
+    let mut ambiguous = 0usize;
+    for f in world.all_files().filter(|f| f.in_workspace) {
+        let r = analysis::resolve::Resolver::new(&world, f);
+        for node in f.root().descendants() {
+            if node.kind() != SyntaxKind::NAME_REF {
+                continue;
+            }
+            let Some(t) = ident_text(&node) else { continue };
+            if t == "." || analysis::syntax_util::is_number(&t) {
+                continue;
+            }
+            total += 1;
+            let d = r.resolve_name_ref(&node);
+            if d.is_empty() {
+                let lc = f.line_index.line_col(&f.text, node.text_range().start());
+                let ex = examples.entry(t.clone()).or_default();
+                if ex.len() < 2 {
+                    ex.push(format!("{}:{}", f.path.display(), lc.line + 1));
+                }
+                *unresolved.entry(t).or_default() += 1;
+            } else if d.len() > 1 {
+                ambiguous += 1;
+            }
+        }
+    }
+    let missing: usize = unresolved.values().sum();
+    println!(
+        "resolved {} of {} identifier uses ({} with several definitions) in {:?}",
+        total - missing,
+        total,
+        ambiguous,
+        start.elapsed()
+    );
+    let mut v: Vec<_> = unresolved.into_iter().collect();
+    v.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    println!("most frequent unresolved names:");
+    for (name, n) in v.iter().take(60) {
+        println!("  {n:6} {name:<20} {}", examples[name].join("  "));
+    }
 }
