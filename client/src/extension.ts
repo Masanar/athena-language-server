@@ -72,6 +72,7 @@ async function startClient(ctx: vscode.ExtensionContext) {
             trustLens: cfg.get<boolean>("codeLens.trust", true),
             assumptionsFile: cfg.get<string>("trust.assumptionsFile") || null,
             contractFile: cfg.get<string>("contract.file") || null,
+            contractSkipFolders: cfg.get<string[]>("contract.skipFolders") ?? [],
         },
         outputChannel: output,
     };
@@ -529,6 +530,7 @@ export async function activate(ctx: vscode.ExtensionContext) {
                 "athena.codeLens.trust",
                 "athena.trust.assumptionsFile",
                 "athena.contract.file",
+                "athena.contract.skipFolders",
             ].some(
                 (s) => e.affectsConfiguration(s)
             );

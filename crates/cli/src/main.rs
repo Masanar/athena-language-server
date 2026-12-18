@@ -21,9 +21,15 @@ enum Cli {
     /// names left unresolved and the time taken. ATHENA_HOME locates the library.
     Analyze {
         path: PathBuf,
-        /// The project root, for `notes/open_assumptions.md` and `docs/contract.md`.
+        /// The project root, against which `--assumptions` and `--contract` are read.
         #[arg(long)]
         project: Option<PathBuf>,
+        /// The list of assumptions, relative to the project root.
+        #[arg(long)]
+        assumptions: Option<String>,
+        /// The contract tables, relative to the project root.
+        #[arg(long)]
+        contract: Option<String>,
     },
 }
 #[derive(clap::Args)]
@@ -158,7 +164,17 @@ fn main() -> color_eyre::Result<()> {
             }
             println!("{:?}", dead);
         }
-        Cli::Analyze { path, project } => analyze(&path, project.as_deref()),
+        Cli::Analyze {
+            path,
+            project,
+            assumptions,
+            contract,
+        } => analyze(
+            &path,
+            project.as_deref(),
+            assumptions.as_deref(),
+            contract.as_deref(),
+        ),
         Cli::DumpSyntaxTree { path } => {
             let contents = std::fs::read_to_string(path)?;
             let start = Instant::now();
@@ -199,7 +215,7 @@ fn ath_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn analyze(dir: &Path, project: Option<&Path>) {
+fn analyze(dir: &Path, project: Option<&Path>, assumptions: Option<&str>, contract: Option<&str>) {
     use analysis::{syntax_util::ident_text, World};
     use std::{collections::HashMap, sync::Arc};
 
@@ -315,8 +331,9 @@ fn analyze(dir: &Path, project: Option<&Path>) {
     if let Some(root) = project {
         world.set_project(analysis::project::Project::load(
             root,
-            "notes/open_assumptions.md",
-            "docs/contract.md",
+            assumptions,
+            contract,
+            &[],
         ));
     }
     let t = Instant::now();

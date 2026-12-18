@@ -1,10 +1,11 @@
-//! Documents of the project that are not Athena code but name Athena definitions:
+//! Documents of the project that are not Athena code but name Athena definitions. Both are
+//! optional and configured per project (no default path):
 //!
-//! - a list of assumptions (ActorAPI: `notes/open_assumptions.md`), where each assumption is a
-//!   backticked qualified name under a section whose heading mentions assumptions, labelled by
-//!   the nearest `**A<n>` before it;
-//! - a contract (ActorAPI: `docs/contract.md`), markdown tables whose header names the forms
-//!   (MOSH, Maude, Athena, Elixir) and whose cells hold backticked names.
+//! - a list of assumptions, where each assumption is a backticked qualified name (or the first
+//!   word of an indented code line) under a `## ` section whose heading mentions assumptions,
+//!   labelled by the nearest `**A<n>` before it;
+//! - a contract, markdown tables whose header names the forms (MOSH, Maude, Athena, Elixir) and
+//!   whose cells hold backticked names.
 
 use std::{
     path::{Path, PathBuf},
@@ -61,24 +62,42 @@ pub struct Project {
     /// Searches already made: (form, name and hint) to the file and line found.
     found: Mutex<FxHashMap<(Form, String), Option<Place>>>,
     files: Mutex<Option<Vec<PathBuf>>>,
+    /// Folder names the search for counterparts skips, besides the usual build folders.
+    skip: Vec<String>,
 }
 
 impl Project {
-    /// Reads the two documents, given relative to `root`. A missing file gives an empty part.
-    pub fn load(root: &Path, assumptions: &str, contract: &str) -> Project {
-        let a = root.join(assumptions);
-        let c = root.join(contract);
+    /// Reads the documents given, relative to `root`. A document not given, or missing, leaves
+    /// its part empty, which turns its features off. `skip` names folders the search for
+    /// counterparts does not enter.
+    pub fn load(
+        root: &Path,
+        assumptions: Option<&str>,
+        contract: Option<&str>,
+        skip: &[String],
+    ) -> Project {
         let mut p = Project {
             root: Some(root.to_path_buf()),
+            skip: skip.to_vec(),
             ..Project::default()
         };
-        if let Ok(text) = std::fs::read_to_string(&a) {
-            p.assumptions = parse_assumptions(&text);
-            p.assumptions_file = Some(a);
+        if let Some(a) = assumptions
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| root.join(s))
+        {
+            if let Ok(text) = std::fs::read_to_string(&a) {
+                p.assumptions = parse_assumptions(&text);
+                p.assumptions_file = Some(a);
+            }
         }
-        if let Ok(text) = std::fs::read_to_string(&c) {
-            p.contract = parse_contract(&text);
-            p.contract_file = Some(c);
+        if let Some(c) = contract
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| root.join(s))
+        {
+            if let Ok(text) = std::fs::read_to_string(&c) {
+                p.contract = parse_contract(&text);
+                p.contract_file = Some(c);
+            }
         }
         p
     }
@@ -137,7 +156,7 @@ impl Project {
         }
         let mut out = Vec::new();
         if let Some(root) = &self.root {
-            walk(root, &mut out, 0);
+            walk(root, &mut out, 0, &self.skip);
         }
         *guard = Some(out.clone());
         out
@@ -253,7 +272,10 @@ impl Project {
     }
 }
 
-fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+/// Folders that hold build output or dependencies, never searched.
+const BUILD_DIRS: &[&str] = &[".git", "_build", "deps", "node_modules", "target"];
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize, skip: &[String]) {
     if depth > 12 {
         return;
     }
@@ -265,11 +287,8 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
         let name = e.file_name().to_string_lossy().to_string();
         let Ok(ft) = e.file_type() else { continue };
         if ft.is_dir() {
-            if !matches!(
-                name.as_str(),
-                ".git" | "_build" | "deps" | "node_modules" | "target" | "vm-runs" | "notes"
-            ) {
-                walk(&p, out, depth + 1);
+            if !BUILD_DIRS.contains(&name.as_str()) && !skip.contains(&name) {
+                walk(&p, out, depth + 1, skip);
             }
         } else if name.ends_with(".mosh") || name.ends_with(".maude") || name.ends_with(".ex") {
             out.push(p);

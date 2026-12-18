@@ -78,13 +78,21 @@
                 },
                 "athena.trust.assumptionsFile": {
                     "type": "string",
-                    "default": "notes/open_assumptions.md",
-                    "markdownDescription": "Markdown file, relative to the workspace folder, that lists the assumptions of the project: backticked names of asserts under a section whose heading mentions assumptions, labelled by `**A1.**`, `**A2.**`, ..."
+                    "default": "",
+                    "markdownDescription": "Optional. A markdown file, relative to the workspace folder, that lists the assumptions of the project, so the trust lens can name them (A1, A2, ...). See the README for its format. Empty: asserts are only counted."
                 },
                 "athena.contract.file": {
                     "type": "string",
-                    "default": "docs/contract.md",
-                    "markdownDescription": "Markdown file, relative to the workspace folder, whose tables give for each Athena name its MOSH, Maude and Elixir counterparts (columns named after the forms)."
+                    "default": "",
+                    "markdownDescription": "Optional. A markdown file, relative to the workspace folder, whose tables give for each Athena name its MOSH, Maude and Elixir counterparts. See the README for its format. Empty: no counterparts."
+                },
+                "athena.contract.skipFolders": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "default": [],
+                    "markdownDescription": "Folder names the search for counterparts does not enter, besides `.git`, `_build`, `deps`, `node_modules` and `target`."
                 },
                 "athena.server.path": {
                     "type": [

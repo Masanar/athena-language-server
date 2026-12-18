@@ -25,6 +25,7 @@ pub struct InitOptions {
     pub trust_lens: Option<bool>,
     pub assumptions_file: Option<String>,
     pub contract_file: Option<String>,
+    pub contract_skip_folders: Vec<String>,
 }
 
 pub struct Settings {
@@ -36,22 +37,30 @@ pub struct Settings {
 #[derive(Clone)]
 struct ProjectFiles {
     root: Option<PathBuf>,
-    assumptions: String,
-    contract: String,
+    assumptions: Option<String>,
+    contract: Option<String>,
+    skip: Vec<String>,
 }
 
 impl ProjectFiles {
     fn load(&self) -> analysis::project::Project {
         match &self.root {
-            Some(r) => analysis::project::Project::load(r, &self.assumptions, &self.contract),
+            Some(r) => analysis::project::Project::load(
+                r,
+                self.assumptions.as_deref(),
+                self.contract.as_deref(),
+                &self.skip,
+            ),
             None => analysis::project::Project::default(),
         }
     }
 
     fn concerns(&self, path: &std::path::Path) -> bool {
-        self.root
-            .as_ref()
-            .is_some_and(|r| path == r.join(&self.assumptions) || path == r.join(&self.contract))
+        let Some(r) = &self.root else { return false };
+        [&self.assumptions, &self.contract]
+            .into_iter()
+            .flatten()
+            .any(|f| path == r.join(f))
     }
 }
 
@@ -155,11 +164,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
             assumptions: opts
                 .assumptions_file
                 .clone()
-                .unwrap_or_else(|| "notes/open_assumptions.md".to_string()),
-            contract: opts
-                .contract_file
-                .clone()
-                .unwrap_or_else(|| "docs/contract.md".to_string()),
+                .filter(|s| !s.trim().is_empty()),
+            contract: opts.contract_file.clone().filter(|s| !s.trim().is_empty()),
+            skip: opts.contract_skip_folders.clone(),
         },
     };
     state.start_indexing(roots, opts.exclude, config);

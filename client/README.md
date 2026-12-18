@@ -58,10 +58,46 @@ with `athena.index.exclude`.
 | `athena.index.exclude` | Extra glob patterns of files not to index. |
 | `athena.codeLens.references` | Reference counts above definitions. |
 | `athena.codeLens.trust` | What each proved sentence rests on, above it. |
-| `athena.trust.assumptionsFile` | The list of assumptions (default `notes/open_assumptions.md`). |
-| `athena.contract.file` | The contract tables (default `docs/contract.md`). |
+| `athena.trust.assumptionsFile` | Optional list of assumptions, relative to the workspace folder (format below). |
+| `athena.contract.file` | Optional contract tables, relative to the workspace folder (format below). |
+| `athena.contract.skipFolders` | Folders the search for counterparts skips, besides the build folders. |
 | `athena.server.path` | Use another server binary. |
 | `athena.check.command`, `athena.check.timeout` | How the check command runs Athena. |
+
+## Project documents
+
+Both are optional and off until configured, for instance in the workspace's
+`.vscode/settings.json`.
+
+**List of assumptions** (`athena.trust.assumptionsFile`): a markdown file. In every `## ` section
+whose heading mentions assumptions (and not "not assumptions"), each backticked name, and the first
+word of each indented code line, that is the qualified name of an `assert` marks that assert as an
+assumption. Its label is the nearest bold `**A1.**`, `**A2.**`, ... above it. The trust lens then
+names the labels instead of only counting asserts.
+
+```markdown
+## Assumptions that are not definitions
+
+**A1. Extensionality.** `Set.set-identity` says which sets are equal.
+
+**A2. Clauses on structures.**
+
+    Set.in-def      ...
+    Set.union-def   ...
+```
+
+**Contract** (`athena.contract.file`): markdown tables whose header row names some of the forms
+`MOSH`, `Maude`, `Athena` and `Elixir` (one must be `Athena`). Each cell holds backticked names.
+A row links the Athena names of its `Athena` cell to the names of the other cells; when two cells
+hold the same number of names, the k-th goes with the k-th. Counterparts are found by searching the
+workspace: `op`, `ops`, `sort` and `lemma` declarations in `.mosh` and `.maude` files, and
+`defmodule` with `def` in `.ex` files (`Module.fun/arity`).
+
+```markdown
+| MOSH | Maude | Athena | Elixir |
+| --- | --- | --- | --- |
+| `s < t` | `_<_` | `TOK.<` | `Token.lt?/2` |
+```
 
 ## Vim (VSCodeVim)
 
