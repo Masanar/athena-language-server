@@ -4,7 +4,7 @@
     "author": "Nathan Whitaker (nathanwhit), Athena Foundation",
     "license": "(MIT OR Apache-2.0)",
     "licenses": [],
-    "version": "0.2.0",
+    "version": "0.3.0",
     "repository": {
         "type": "git",
         "url": "https://github.com/nathanwhit/athena-language-server"
@@ -71,6 +71,21 @@
                     "default": true,
                     "description": "Show the number of references above each definition."
                 },
+                "athena.codeLens.trust": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Show above each proved sentence what it rests on: listed assumptions, other asserts, force and external provers."
+                },
+                "athena.trust.assumptionsFile": {
+                    "type": "string",
+                    "default": "notes/open_assumptions.md",
+                    "markdownDescription": "Markdown file, relative to the workspace folder, that lists the assumptions of the project: backticked names of asserts under a section whose heading mentions assumptions, labelled by `**A1.**`, `**A2.**`, ..."
+                },
+                "athena.contract.file": {
+                    "type": "string",
+                    "default": "docs/contract.md",
+                    "markdownDescription": "Markdown file, relative to the workspace folder, whose tables give for each Athena name its MOSH, Maude and Elixir counterparts (columns named after the forms)."
+                },
                 "athena.server.path": {
                     "type": [
                         "string",
@@ -109,6 +124,14 @@
                     "when": "editorLangId == athena"
                 },
                 {
+                    "command": "athena.showTrust",
+                    "when": "editorLangId == athena"
+                },
+                {
+                    "command": "athena.goToCounterpart",
+                    "when": "editorLangId == athena"
+                },
+                {
                     "command": "athena-language-server.syntaxTree",
                     "when": "editorLangId == athena"
                 },
@@ -119,6 +142,26 @@
             ]
         },
         "commands": [
+            {
+                "command": "athena.showProofContext",
+                "title": "Show Proof Context",
+                "category": "Athena"
+            },
+            {
+                "command": "athena.showTrust",
+                "title": "Show What This Theorem Rests On",
+                "category": "Athena"
+            },
+            {
+                "command": "athena.listUnused",
+                "title": "List Unused Definitions",
+                "category": "Athena"
+            },
+            {
+                "command": "athena.goToCounterpart",
+                "title": "Go to Counterpart (MOSH, Maude, Elixir)",
+                "category": "Athena"
+            },
             {
                 "command": "athena.checkFile",
                 "title": "Check Current File with Athena",

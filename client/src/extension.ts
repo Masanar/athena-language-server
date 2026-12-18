@@ -60,12 +60,18 @@ async function startClient(ctx: vscode.ExtensionContext) {
     const clientOptions: LanguageClientOptions = {
         documentSelector: [{ scheme: "file", language: "athena" }],
         synchronize: {
-            fileEvents: vscode.workspace.createFileSystemWatcher("**/*.ath"),
+            fileEvents: [
+                vscode.workspace.createFileSystemWatcher("**/*.ath"),
+                vscode.workspace.createFileSystemWatcher("**/*.md"),
+            ],
         },
         initializationOptions: {
             athenaHome: home && home.trim() !== "" ? expandHome(home.trim()) : null,
             exclude: cfg.get<string[]>("index.exclude") ?? [],
             codeLens: cfg.get<boolean>("codeLens.references", true),
+            trustLens: cfg.get<boolean>("codeLens.trust", true),
+            assumptionsFile: cfg.get<string>("trust.assumptionsFile") || null,
+            contractFile: cfg.get<string>("contract.file") || null,
         },
         outputChannel: output,
     };
@@ -115,6 +121,240 @@ async function showSyntaxTree() {
     });
     const doc = await vscode.workspace.openTextDocument({ content: tree });
     await vscode.window.showTextDocument(doc, vscode.ViewColumn.Beside);
+}
+
+function toLocation(l: any): vscode.Location | undefined {
+    return client && l ? client.protocol2CodeConverter.asLocation(l) : undefined;
+}
+
+async function openLocation(loc: vscode.Location | undefined) {
+    if (!loc) {
+        return;
+    }
+    const editor = await vscode.window.showTextDocument(loc.uri);
+    editor.selection = new vscode.Selection(loc.range.start, loc.range.start);
+    editor.revealRange(loc.range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+}
+
+function positionParams(editor: vscode.TextEditor, position?: vscode.Position) {
+    return {
+        textDocument: { uri: editor.document.uri.toString() },
+        position: client!.code2ProtocolConverter.asPosition(position ?? editor.selection.active),
+    };
+}
+
+interface Located extends vscode.QuickPickItem {
+    location?: vscode.Location;
+}
+
+/** A quick pick of items grouped under separators; picking one opens it. */
+async function pickLocation(title: string, groups: [string, Located[]][]) {
+    const items: Located[] = [];
+    for (const [name, list] of groups) {
+        if (list.length === 0) {
+            continue;
+        }
+        items.push({ label: name, kind: vscode.QuickPickItemKind.Separator });
+        items.push(...list);
+    }
+    const picked = await vscode.window.showQuickPick(items, {
+        title,
+        matchOnDescription: true,
+        matchOnDetail: true,
+    });
+    await openLocation(picked?.location);
+}
+
+/** What a theorem rests on (from its trust lens, or at the cursor). */
+async function showTrust(uri?: string, position?: any) {
+    const editor = vscode.window.activeTextEditor;
+    if (!client || !editor) {
+        return;
+    }
+    const params = uri
+        ? { textDocument: { uri }, position }
+        : positionParams(editor);
+    const r: any = await client.sendRequest("athena/trust", params);
+    if (!r) {
+        vscode.window.showInformationMessage("Put the cursor on a theorem.");
+        return;
+    }
+    const groups = new Map<string, Located[]>();
+    for (const it of r.items) {
+        const list = groups.get(it.group) ?? [];
+        list.push({ label: it.name, detail: it.detail, location: toLocation(it.location) });
+        groups.set(it.group, list);
+    }
+    const order = [...groups.keys()].sort((a, b) => {
+        const rank = (g: string) =>
+            g.startsWith("assumption") ? 0 : g === "force" ? 1 : g === "external prover" ? 2 : g === "other assert" ? 3 : 4;
+        return rank(a) - rank(b) || a.localeCompare(b, undefined, { numeric: true });
+    });
+    await pickLocation(
+        `${r.name} rests on ${r.summary} (${r.reached} definitions reached)`,
+        order.map((g) => [g, groups.get(g)!])
+    );
+}
+
+async function listUnused() {
+    if (!client) {
+        return;
+    }
+    const items: any[] = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Window, title: "Athena: finding unused definitions" },
+        () => client!.sendRequest("athena/unused", {})
+    );
+    const byFile = new Map<string, Located[]>();
+    for (const it of items) {
+        const list = byFile.get(it.file) ?? [];
+        list.push({
+            label: it.name,
+            description: `${it.kind}${it.exported ? " · in the contract" : ""}`,
+            detail: `${it.file}:${it.line}`,
+            location: toLocation(it.location),
+        });
+        byFile.set(it.file, list);
+    }
+    const files = [...byFile.keys()].sort();
+    await pickLocation(
+        `${items.length} definitions that no other definition uses (proofs of a sentence do not count)`,
+        files.map((f) => [f, byFile.get(f)!])
+    );
+}
+
+async function goToCounterpart() {
+    const editor = vscode.window.activeTextEditor;
+    if (!client || !editor || editor.document.languageId !== "athena") {
+        return;
+    }
+    const r: any = await client.sendRequest("athena/counterparts", positionParams(editor));
+    if (!r) {
+        vscode.window.showInformationMessage("Put the cursor on an Athena definition.");
+        return;
+    }
+    const found: Located[] = r.items.map((it: any) => ({
+        label: `${it.form}: ${it.name}`,
+        description: it.location ? vscode.workspace.asRelativePath(vscode.Uri.parse(it.location.uri)) : "not found in the sources",
+        location: toLocation(it.location),
+    }));
+    if (found.length === 0) {
+        vscode.window.showInformationMessage(`${r.name} has no row in the contract.`);
+        return;
+    }
+    const located = found.filter((f) => f.location);
+    if (located.length === 1 && !r.contract) {
+        await openLocation(located[0].location);
+        return;
+    }
+    const rows: Located[] = r.contract
+        ? [{ label: "the row of the contract", location: toLocation(r.contract) }]
+        : [];
+    await pickLocation(`Counterparts of ${r.name}`, [
+        ["counterparts", found],
+        ["contract", rows],
+    ]);
+}
+
+function escapeHtml(s: string): string {
+    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+/** The proof context beside the editor, following the cursor. */
+class ContextPanel {
+    private panel: vscode.WebviewPanel | undefined;
+    private timer: NodeJS.Timeout | undefined;
+    private locations: (vscode.Location | undefined)[] = [];
+
+    show() {
+        if (this.panel) {
+            this.panel.reveal(vscode.ViewColumn.Beside, true);
+        } else {
+            this.panel = vscode.window.createWebviewPanel(
+                "athenaContext",
+                "Athena Context",
+                { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
+                { enableScripts: true, retainContextWhenHidden: true }
+            );
+            this.panel.onDidDispose(() => (this.panel = undefined));
+            this.panel.webview.onDidReceiveMessage((m) => {
+                if (typeof m?.open === "number") {
+                    void openLocation(this.locations[m.open]);
+                }
+            });
+        }
+        void this.update();
+    }
+
+    schedule() {
+        if (!this.panel) {
+            return;
+        }
+        if (this.timer) {
+            clearTimeout(this.timer);
+        }
+        this.timer = setTimeout(() => void this.update(), 120);
+    }
+
+    private async update() {
+        const editor = vscode.window.activeTextEditor;
+        if (!this.panel || !client || !editor || editor.document.languageId !== "athena") {
+            return;
+        }
+        let r: any;
+        try {
+            r = await client.sendRequest("athena/proofContext", positionParams(editor));
+        } catch {
+            return;
+        }
+        if (!this.panel) {
+            return;
+        }
+        this.locations = [];
+        const items: any[] = r?.items ?? [];
+        const section = (title: string, kinds: string[]) => {
+            const rows = items
+                .map((it, i) => ({ it, i }))
+                .filter(({ it }) => kinds.includes(it.kind));
+            if (rows.length === 0) {
+                return "";
+            }
+            const body = rows
+                .map(({ it }, k) => {
+                    const idx = this.locations.length;
+                    this.locations.push(toLocation(it.location));
+                    const last = kinds.includes("goal") && k === rows.length - 1 ? " current" : "";
+                    const name = it.name ? `<b>${escapeHtml(it.name)}</b> ` : "";
+                    return `<div class="entry${last}"><a data-i="${idx}">${escapeHtml(it.via)}</a> ${name}<pre>${escapeHtml(it.text)}</pre></div>`;
+                })
+                .join("");
+            return `<h3>${title}</h3>${body}`;
+        };
+        const html =
+            items.length === 0
+                ? `<p class="empty">No proof context here. Put the cursor inside a proof.</p>`
+                : section("Goals", ["goal", "case"]) +
+                  section("Hypotheses", ["hypothesis"]) +
+                  section("Variables", ["variable"]) +
+                  section("Bindings and named steps", ["binding", "step"]);
+        const nonce = Math.random().toString(36).slice(2);
+        this.panel.webview.html = `<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';">
+<style>
+body { font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); padding: 0 8px; }
+h3 { font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.05em; color: var(--vscode-descriptionForeground); margin: 14px 0 4px; }
+.entry { border-left: 2px solid var(--vscode-editorWidget-border, #555); padding: 2px 0 2px 8px; margin: 4px 0; }
+.entry.current { border-left-color: var(--vscode-focusBorder); }
+a { color: var(--vscode-textLink-foreground); cursor: pointer; font-size: 0.9em; }
+pre { font-family: var(--vscode-editor-font-family); font-size: var(--vscode-editor-font-size); white-space: pre-wrap; margin: 2px 0 0; }
+.empty, .note { color: var(--vscode-descriptionForeground); }
+</style></head><body>
+<p class="note">${escapeHtml(r?.file ?? "")} · read from the text, nothing is evaluated</p>
+${html}
+<script nonce="${nonce}">
+const vscode = acquireVsCodeApi();
+document.querySelectorAll("a[data-i]").forEach(a => a.addEventListener("click", () => vscode.postMessage({ open: Number(a.dataset.i) })));
+</script></body></html>`;
+    }
 }
 
 const ERROR_LINE = /^(.+?\.ath):(\d+):(\d+): (.*)$/;
@@ -262,7 +502,14 @@ export async function activate(ctx: vscode.ExtensionContext) {
     checkDiagnostics = vscode.languages.createDiagnosticCollection("athena-check");
     ctx.subscriptions.push(output, checkOutput, checkDiagnostics);
 
+    const contextPanel = new ContextPanel();
     ctx.subscriptions.push(
+        vscode.commands.registerCommand("athena.showTrust", showTrust),
+        vscode.commands.registerCommand("athena.listUnused", listUnused),
+        vscode.commands.registerCommand("athena.goToCounterpart", goToCounterpart),
+        vscode.commands.registerCommand("athena.showProofContext", () => contextPanel.show()),
+        vscode.window.onDidChangeTextEditorSelection(() => contextPanel.schedule()),
+        vscode.window.onDidChangeActiveTextEditor(() => contextPanel.schedule()),
         vscode.commands.registerCommand("athena.restartServer", () => restartClient(ctx)),
         vscode.commands.registerCommand("athena.showReferences", showReferences),
         vscode.commands.registerCommand("athena.checkFile", checkFile),
@@ -279,6 +526,9 @@ export async function activate(ctx: vscode.ExtensionContext) {
                 "athena.server.path",
                 "athena.index.exclude",
                 "athena.codeLens.references",
+                "athena.codeLens.trust",
+                "athena.trust.assumptionsFile",
+                "athena.contract.file",
             ].some(
                 (s) => e.affectsConfiguration(s)
             );

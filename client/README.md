@@ -23,6 +23,24 @@ Editor support for the [Athena](https://proofcentral.org/athena/) proof language
 - **Semantic highlighting**: sorts, constructors, functions, theorems, axioms, hypotheses and
   variables are coloured by what they resolve to.
 - **Reference counts** above definitions (`athena.codeLens.references`).
+- **Proof context** (**Athena: Show Proof Context**): a panel beside the editor that follows the
+  cursor and shows the goals of the enclosing `conclude`, `by-induction` and `datatype-cases`
+  (a goal named by a `define` shows its sentence), the current case, and the hypotheses,
+  variables, `let` bindings and named steps in scope. It is read from the text: the goals of
+  `chain` steps are not computed.
+- **Who uses what** (**Show Call Hierarchy**, `Shift+Alt+H`): for a definition, the definitions
+  and proofs that use it (incoming) and those it uses (outgoing), as trees.
+- **What a theorem rests on**: a lens above each proved sentence (`athena.codeLens.trust`) and a
+  line in its hover, following the uses down to the asserts: the assumptions listed in
+  `athena.trust.assumptionsFile` (by label, A1, A2, ...), datatype axioms, other asserts, and any
+  `force` or external prover (`vprove-from`, ...). Clicking the lens lists them. The walk stops at
+  definitions of the Athena library, whose methods are the trusted base. It follows names, so an
+  assert a proof uses without naming it (through the assumption base) is not seen.
+- **Athena: List Unused Definitions**: the definitions that no other definition uses, by file.
+  Proving a sentence does not count as using it. Those named in the contract are marked.
+- **Counterparts** (**Athena: Go to Counterpart**, and a line in the hover): the MOSH, Maude and
+  Elixir names of an Athena definition, from the tables of `athena.contract.file`, opened at their
+  declaration (`op`, `lemma`, `defmodule`/`def`).
 - Syntax errors and unresolved `load`s as diagnostics; folding; smart selection
   (`Shift+Alt+Right`).
 - **Athena: Check Current File with Athena** runs Athena on the file (load, completion marker,
@@ -39,6 +57,9 @@ with `athena.index.exclude`.
 | `athena.home` | The Athena installation (`ATHENA_HOME`). Needed if VS Code does not see the environment variable. |
 | `athena.index.exclude` | Extra glob patterns of files not to index. |
 | `athena.codeLens.references` | Reference counts above definitions. |
+| `athena.codeLens.trust` | What each proved sentence rests on, above it. |
+| `athena.trust.assumptionsFile` | The list of assumptions (default `notes/open_assumptions.md`). |
+| `athena.contract.file` | The contract tables (default `docs/contract.md`). |
 | `athena.server.path` | Use another server binary. |
 | `athena.check.command`, `athena.check.timeout` | How the check command runs Athena. |
 
@@ -56,3 +77,5 @@ with `athena.index.exclude`.
 ]
 ```
 
+Other commands worth a key: `references-view.showCallHierarchy` (who uses / what it uses),
+`athena.showProofContext`, `athena.showTrust`, `athena.goToCounterpart`.

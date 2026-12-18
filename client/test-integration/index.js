@@ -98,6 +98,37 @@ exports.run = async function () {
             record("vim gd (VSCodeVim not loaded, skipped)", true);
         }
 
+        // The dependency graph is built in the background after indexing.
+        const lensTitles = await until(async () => {
+            const ls = await vscode.commands.executeCommand("vscode.executeCodeLensProvider", uri, 50);
+            const ts = (ls || []).filter((l) => l.command).map((l) => l.command.title);
+            return ts.some((t) => t.startsWith("rests on:")) ? ts : null;
+        }, 60);
+        record("trust lens", lensTitles, lensTitles && lensTitles.find((t) => t.startsWith("rests on:")));
+
+        const callItems = await vscode.commands.executeCommand("vscode.prepareCallHierarchy", uri, pos("declare <:", 8));
+        const incoming = callItems && callItems.length
+            ? await vscode.commands.executeCommand("vscode.provideIncomingCalls", callItems[0])
+            : [];
+        record("call hierarchy: who uses PID.<", incoming && incoming.length > 5, incoming && incoming.slice(0, 4).map((c) => c.from.name).join(", "));
+        const thm = await vscode.commands.executeCommand("vscode.prepareCallHierarchy", uri, pos("conclude transitive", 10));
+        const outgoing = thm && thm.length
+            ? await vscode.commands.executeCommand("vscode.provideOutgoingCalls", thm[0])
+            : [];
+        record("call hierarchy: what PID.transitive uses", outgoing && outgoing.some((c) => c.to.name === "PID.lt-def"), outgoing && outgoing.map((c) => c.to.name).join(", "));
+
+        const h2 = await vscode.commands.executeCommand("vscode.executeHoverProvider", uri, pos("conclude transitive", 10));
+        const h2text = (h2 || []).map((h) => h.contents.map((c) => c.value || c).join("\n")).join("\n");
+        record("hover: rests on + counterparts", h2text.includes("Rests on") && h2text.includes("Counterparts") && h2text.includes("pid.mosh"),
+            h2text.split("\n").filter((l) => /Rests on|Counterparts/.test(l)).join(" | "));
+
+        editor.selection = new vscode.Selection(pos("==> (i N.< k)", 4), pos("==> (i N.< k)", 4));
+        await vscode.commands.executeCommand("athena.showProofContext");
+        await sleep(800);
+        const panelOpen = vscode.window.tabGroups.all.some((g) => g.tabs.some((t) => t.label === "Athena Context"));
+        record("proof context panel opens", panelOpen);
+        await vscode.window.showTextDocument(doc);
+
         // Athena: Check Current File on a two-line file with an unbound name.
         const bad = vscode.Uri.file(path.join(root, "zz_check_test.ath"));
         fs.writeFileSync(bad.fsPath, "declare c: Boolean\ndefine x := (foo c)\n");
