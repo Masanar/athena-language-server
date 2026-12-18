@@ -1,0 +1,28 @@
+---
+source: crates/parser/src/tests.rs
+assertion_line: 101
+description: "(declare (--> <-- <-->) Boolean)\n"
+input_file: crates/parser/test_data/parser/inline/ok/dir/0193_prefix_declare_multi.ath
+---
+PREFIX_CONSTANT_DECLARE
+  L_PAREN "("
+  DECLARE_KW "declare"
+  WHITESPACE " "
+  PREFIX_MULTI_SYMBOLS
+    L_PAREN "("
+    NAME
+      IDENT "-->"
+    WHITESPACE " "
+    NAME
+      IDENT "<--"
+    WHITESPACE " "
+    NAME
+      IDENT "<-->"
+    R_PAREN ")"
+  WHITESPACE " "
+  IDENT_SORT
+    NAME_REF
+      IDENT "Boolean"
+  R_PAREN ")"
+  WHITESPACE "\n"
+

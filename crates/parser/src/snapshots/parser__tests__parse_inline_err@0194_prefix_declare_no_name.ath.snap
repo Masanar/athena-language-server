@@ -1,0 +1,14 @@
+---
+source: crates/parser/src/tests.rs
+assertion_line: 111
+description: "(declare)\n"
+input_file: crates/parser/test_data/parser/inline/err/dir/0194_prefix_declare_no_name.ath
+---
+PREFIX_CONSTANT_DECLARE
+  L_PAREN "("
+  DECLARE_KW "declare"
+  R_PAREN ")"
+  WHITESPACE "\n"
+error 8: expected function symbol name
+error 8: expected the sort of the constant
+

@@ -576,6 +576,95 @@ fn declare_dir(p: &mut Parser) {
     m.complete(p, SyntaxKind::INFIX_DECLARE_DIR);
 }
 
+// test(dir) prefix_declare_function
+// (declare f (-> (A B) C))
+
+// test(dir) prefix_declare_multi
+// (declare (--> <-- <-->) Boolean)
+
+// test(dir) prefix_declare_sort_vars
+// (declare unary ((T) -> (T) T))
+
+// test(dir) prefix_declare_constant
+// (declare c (List N))
+fn prefix_declare_dir(p: &mut Parser) {
+    assert!(p.at(T!['(']) && p.peek_at(T![declare]));
+
+    let m = p.start();
+    p.bump(T!['(']);
+    p.bump(T![declare]);
+
+    if p.at(IDENT) {
+        let s = p.start();
+        name(p);
+        s.complete(p, SyntaxKind::PREFIX_SINGLE_SYMBOL);
+    } else if p.at(T!['(']) {
+        let s = p.start();
+        p.bump(T!['(']);
+        while p.at(IDENT) {
+            name(p);
+        }
+        p.expect(T![')']);
+        s.complete(p, SyntaxKind::PREFIX_MULTI_SYMBOLS);
+    } else {
+        // test_err(dir) prefix_declare_no_name
+        // (declare)
+        p.error("expected function symbol name");
+    }
+
+    // A function signature is `(-> (A B) C)` or `((T) -> (T) T)`. Anything else is the sort of
+    // a constant.
+    let is_function = p.at(T!['('])
+        && (p.nth_at(1, T![->])
+            || (p.nth_at(1, T!['(']) && {
+                let mut k = 2;
+                while p.nth_at(k, IDENT) {
+                    k += 1;
+                }
+                p.nth_at(k, T![')']) && p.nth_at(k + 1, T![->])
+            }));
+
+    if is_function {
+        p.bump(T!['(']);
+        if p.at(T!['(']) {
+            let v = p.start();
+            p.bump(T!['(']);
+            while p.at(IDENT) {
+                super::sorts::ident_sort_decl(p);
+            }
+            p.expect(T![')']);
+            v.complete(p, SyntaxKind::PREFIX_SORT_VARS_DECL);
+        }
+        p.expect(T![->]);
+        if p.at(T!['(']) {
+            p.bump(T!['(']);
+            while !p.at(T![')']) && !p.at_end() {
+                if !sort(p) {
+                    p.err_and_bump("expected an argument sort");
+                }
+            }
+            p.expect(T![')']);
+        } else {
+            p.error("expected the argument sorts");
+        }
+        if !sort(p) {
+            p.error("expected function return sort");
+        }
+        p.expect(T![')']);
+        if p.at(T!['[']) {
+            declare_attrs(p);
+        }
+        p.expect(T![')']);
+        m.complete(p, SyntaxKind::PREFIX_DECLARE_DIR);
+    } else {
+        if !sort(p) {
+            p.error("expected the sort of the constant");
+        }
+        p.expect(T![')']);
+        m.complete(p, SyntaxKind::PREFIX_CONSTANT_DECLARE);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ParseKind {
     Prefix,
@@ -1150,6 +1239,9 @@ pub(crate) fn dir(p: &mut Parser) -> bool {
             }
             T![define] => {
                 prefix_define(p);
+            }
+            T![declare] => {
+                prefix_declare_dir(p);
             }
             T![load] => {
                 load_dir(p, ParseKind::Prefix);
