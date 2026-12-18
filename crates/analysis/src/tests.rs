@@ -197,6 +197,23 @@ fn references_across_files() {
 }
 
 #[test]
+fn hover_shows_assumption_and_doc() {
+    let src = "## The order.\n## @why Sorted clocks.\ndefine lt := 1\nconclude g := (A ==> A)\n  assume h := A\n    (!claim $0h)\ndefine y := lt\n";
+    let f = fixture(&[("t.ath", src)]);
+    let (file, off) = f.cursor.unwrap();
+    let h = crate::hover::hover(&f.world, file, off).unwrap();
+    assert!(h.markdown.contains("h := A"), "{}", h.markdown);
+    let off = TextSize::from(src.replace("$0", "").rfind("lt").unwrap() as u32);
+    let h = crate::hover::hover(&f.world, file, off).unwrap();
+    assert!(
+        h.markdown.contains("**why** Sorted clocks."),
+        "{}",
+        h.markdown
+    );
+    assert!(h.markdown.contains("define lt := 1"), "{}", h.markdown);
+}
+
+#[test]
 fn rename_local_and_global() {
     let f = fixture(&[
         ("a.ath", "define $0f := 1\n"),
@@ -205,4 +222,31 @@ fn rename_local_and_global() {
     let (file, off) = f.cursor.unwrap();
     let edits = crate::navigation::rename(&f.world, file, off, "ff").unwrap();
     assert_eq!(edits.len(), 3);
+}
+
+#[test]
+fn completion_offers_locals_and_globals() {
+    let f = fixture(&[
+        ("a.ath", "module M { define alpha := 1 }\n"),
+        (
+            "b.ath",
+            "load \"a\"\ndefine g := pick-any apple (!claim a$0)\n",
+        ),
+    ]);
+    let (file, off) = f.cursor.unwrap();
+    let items = crate::completion::completions(&f.world, file, off);
+    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    assert!(labels.contains(&"apple"), "{labels:?}");
+    assert!(labels.contains(&"M.alpha"), "{labels:?}");
+}
+
+#[test]
+fn semantic_tokens_classify() {
+    let f = fixture(&[(
+        "t.ath",
+        "datatype Pid := (pid N)\ndeclare lt: [Pid Pid] -> Boolean\nassert ax := (forall p . lt p p)\n",
+    )]);
+    let file = f.world.all_files().next().unwrap().id;
+    let toks = crate::semantic::semantic_tokens(&f.world, file);
+    assert!(toks.len() >= 6, "{toks:?}");
 }

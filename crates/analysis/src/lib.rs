@@ -4,9 +4,14 @@
 //! occurrences are `NAME` nodes and uses are `NAME_REF` nodes, so name resolution is a walk up the
 //! tree followed by a lookup in a workspace-wide index of global symbols (see `resolve`).
 
+pub mod completion;
+pub mod editing;
+pub mod hover;
 pub mod line_index;
 pub mod navigation;
+pub mod outline;
 pub mod resolve;
+pub mod semantic;
 pub mod symbols;
 pub mod syntax_util;
 pub mod world;
