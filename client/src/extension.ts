@@ -3,6 +3,9 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
+
+/** The language id, shared with AthenaFoundation/vscode-athena. */
+const LANGUAGE = "ath";
 import {
     LanguageClient,
     LanguageClientOptions,
@@ -58,7 +61,7 @@ async function startClient(ctx: vscode.ExtensionContext) {
     const serverOptions: ServerOptions = { run, debug: run };
     const home = cfg.get<string>("home");
     const clientOptions: LanguageClientOptions = {
-        documentSelector: [{ scheme: "file", language: "athena" }],
+        documentSelector: [{ scheme: "file", language: LANGUAGE }],
         synchronize: {
             fileEvents: [
                 vscode.workspace.createFileSystemWatcher("**/*.ath"),
@@ -114,7 +117,7 @@ async function showReferences(uri: string, position: any, locations: any[]) {
 
 async function showSyntaxTree() {
     const editor = vscode.window.activeTextEditor;
-    if (!client || !editor || editor.document.languageId !== "athena") {
+    if (!client || !editor || editor.document.languageId !== LANGUAGE) {
         return;
     }
     const tree: string = await client.sendRequest("athena/syntaxTree", {
@@ -225,7 +228,7 @@ async function listUnused() {
 
 async function goToCounterpart() {
     const editor = vscode.window.activeTextEditor;
-    if (!client || !editor || editor.document.languageId !== "athena") {
+    if (!client || !editor || editor.document.languageId !== LANGUAGE) {
         return;
     }
     const r: any = await client.sendRequest("athena/counterparts", positionParams(editor));
@@ -298,7 +301,7 @@ class ContextPanel {
 
     private async update() {
         const editor = vscode.window.activeTextEditor;
-        if (!this.panel || !client || !editor || editor.document.languageId !== "athena") {
+        if (!this.panel || !client || !editor || editor.document.languageId !== LANGUAGE) {
             return;
         }
         let r: any;
@@ -366,7 +369,7 @@ const ERROR_LINE = /^(.+?\.ath):(\d+):(\d+): (.*)$/;
  */
 async function checkFile() {
     const editor = vscode.window.activeTextEditor;
-    if (!editor || editor.document.languageId !== "athena") {
+    if (!editor || editor.document.languageId !== LANGUAGE) {
         vscode.window.showWarningMessage("Open an Athena file to check it.");
         return;
     }

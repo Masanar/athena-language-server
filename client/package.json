@@ -20,30 +20,30 @@
         "vscode": "^1.75.0"
     },
     "activationEvents": [
-        "onLanguage:athena",
+        "onLanguage:ath",
         "workspaceContains:**/*.ath"
     ],
     "main": "./out/main",
     "contributes": {
         "languages": [
             {
-                "id": "athena",
+                "id": "ath",
                 "extensions": [
                     ".ath"
                 ],
                 "aliases": [
                     "Athena",
-                    "ath",
-                    "athena"
+                    "athena",
+                    "ath"
                 ],
                 "configuration": "./language-configuration.json"
             }
         ],
         "grammars": [
             {
-                "language": "athena",
-                "scopeName": "source.athena",
-                "path": "./syntaxes/athena.tmLanguage.json"
+                "language": "ath",
+                "scopeName": "source.ath",
+                "path": "./syntaxes/ath.tmLanguage.json"
             }
         ],
         "configuration": {
@@ -129,19 +129,19 @@
             "commandPalette": [
                 {
                     "command": "athena.checkFile",
-                    "when": "editorLangId == athena"
+                    "when": "editorLangId == ath"
                 },
                 {
                     "command": "athena.showTrust",
-                    "when": "editorLangId == athena"
+                    "when": "editorLangId == ath"
                 },
                 {
                     "command": "athena.goToCounterpart",
-                    "when": "editorLangId == athena"
+                    "when": "editorLangId == ath"
                 },
                 {
                     "command": "athena-language-server.syntaxTree",
-                    "when": "editorLangId == athena"
+                    "when": "editorLangId == ath"
                 },
                 {
                     "command": "athena.showReferences",
@@ -210,22 +210,22 @@
         ],
         "semanticTokenScopes": [
             {
-                "language": "athena",
+                "language": "ath",
                 "scopes": {
                     "theorem": [
-                        "entity.name.function.theorem.athena"
+                        "entity.name.function.theorem.ath"
                     ],
                     "axiom": [
-                        "entity.name.function.axiom.athena"
+                        "entity.name.function.axiom.ath"
                     ],
                     "hypothesis": [
-                        "variable.parameter.hypothesis.athena"
+                        "variable.parameter.hypothesis.ath"
                     ]
                 }
             }
         ],
         "configurationDefaults": {
-            "[athena]": {
+            "[ath]": {
                 "editor.semanticHighlighting.enabled": true
             }
         }
