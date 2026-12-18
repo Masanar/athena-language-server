@@ -336,3 +336,48 @@ fn order_follows_loads() {
     ]);
     assert_eq!(defs(&f), vec!["a.ath:x"]);
 }
+
+#[test]
+fn dependencies_trust_and_unused() {
+    let f = fixture(&[
+        ("base.ath", "declare f: [N] -> N\nassert f-def := (forall x . (f x) = x)\nassert ext := (forall x . x = x)\ndefine lonely := 3\n"),
+        (
+            "thm.ath",
+            "load \"base\"\ndefine lemma1 := (forall x . (f x) = x)\nconclude lemma1\n  pick-any x (!chain [(f x) = x [f-def]])\ndefine $0main := (forall y . (f y) = y)\nconclude main\n  pick-any y (!chain [(f y) = y [lemma1] = y [ext]])\nconclude forced := ((f 1) = 1)\n  (!force ((f 1) = 1))\n",
+        ),
+    ]);
+    let g = f.world.dep_graph();
+    let (file, off) = f.cursor.unwrap();
+    let main = match crate::navigation::defs_at(&f.world, file, off)[0] {
+        crate::resolve::Def::Global(id) => id,
+        _ => panic!(),
+    };
+    assert!(g.is_proved(&f.world, main));
+    let mut listed = rustc_hash::FxHashMap::default();
+    listed.insert("ext".to_string(), "A1".to_string());
+    let t = crate::deps::trust(&f.world, &g, main, &listed);
+    let names: Vec<String> = t
+        .asserts
+        .iter()
+        .map(|(id, _, _)| f.world.symbol(*id).unwrap().qualified.clone())
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert_eq!(t.labels(), vec!["A1"]);
+    assert!(t.force.is_empty());
+    let forced = f.world.index.by_qualified.get("forced").unwrap()[0];
+    assert_eq!(
+        crate::deps::trust(&f.world, &g, forced, &listed)
+            .force
+            .len(),
+        1
+    );
+
+    let unused: Vec<String> = crate::deps::unused(&f.world, &g)
+        .into_iter()
+        .map(|id| f.world.symbol(id).unwrap().qualified.clone())
+        .collect();
+    assert!(unused.contains(&"lonely".to_string()), "{unused:?}");
+    assert!(unused.contains(&"main".to_string()), "{unused:?}");
+    assert!(!unused.contains(&"lemma1".to_string()), "{unused:?}");
+    assert!(!unused.contains(&"f-def".to_string()), "{unused:?}");
+}

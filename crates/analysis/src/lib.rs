@@ -5,6 +5,7 @@
 //! tree followed by a lookup in a workspace-wide index of global symbols (see `resolve`).
 
 pub mod completion;
+pub mod deps;
 pub mod editing;
 pub mod hover;
 pub mod line_index;

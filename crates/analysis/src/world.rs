@@ -206,6 +206,11 @@ pub struct World {
     pub config: Arc<Config>,
     /// Timelines computed so far, by root file. Replaced whenever the index is rebuilt.
     timelines: Arc<std::sync::Mutex<FxHashMap<FileId, Arc<Timeline>>>>,
+    /// Uses computed so far, by file, and the graph built from all of them.
+    deps: Arc<std::sync::Mutex<FxHashMap<FileId, Arc<crate::deps::FileDeps>>>>,
+    dgraph: Arc<std::sync::Mutex<Option<Arc<crate::deps::DepGraph>>>>,
+    /// Held while the graph is built, so that concurrent requests build it once.
+    dgraph_build: Arc<std::sync::Mutex<()>>,
     next_id: u32,
 }
 
@@ -306,6 +311,13 @@ impl World {
             }
         }
         Arc::make_mut(&mut self.files).insert(id, Arc::new(data));
+        // The uses of this file moved. Other files keep theirs; earlier snapshots keep their own
+        // caches.
+        let mut kept = self.deps.lock().map(|m| m.clone()).unwrap_or_default();
+        kept.remove(&id);
+        self.deps = Arc::new(std::sync::Mutex::new(kept));
+        self.dgraph = Arc::default();
+        self.dgraph_build = Arc::default();
         if !extra.is_empty() {
             self.set_files(extra);
         } else if !same_shape {
@@ -364,6 +376,9 @@ impl World {
         }
         self.index = Arc::new(index);
         self.timelines = Arc::default();
+        self.deps = Arc::default();
+        self.dgraph = Arc::default();
+        self.dgraph_build = Arc::default();
         self.rebuild_graph();
     }
 
@@ -417,6 +432,43 @@ impl World {
             graph.opens.insert(id, Arc::new(opens));
         }
         self.graph = Arc::new(graph);
+    }
+
+    pub fn file_deps(&self, file: FileId) -> Arc<crate::deps::FileDeps> {
+        if let Some(d) = self.deps.lock().ok().and_then(|m| m.get(&file).cloned()) {
+            return d;
+        }
+        let d = Arc::new(crate::deps::file_deps(self, file));
+        if let Ok(mut m) = self.deps.lock() {
+            m.insert(file, d.clone());
+        }
+        d
+    }
+
+    /// The uses between all definitions of all files. The first call resolves every name of
+    /// every file (a few seconds on ActorAPI); later calls reuse it until something changes.
+    pub fn dep_graph(&self) -> Arc<crate::deps::DepGraph> {
+        if let Some(g) = self.dep_graph_if_ready() {
+            return g;
+        }
+        let _building = self.dgraph_build.lock();
+        if let Some(g) = self.dep_graph_if_ready() {
+            return g;
+        }
+        let mut ids: Vec<FileId> = self.files.keys().copied().collect();
+        ids.sort();
+        let parts: Vec<Arc<crate::deps::FileDeps>> =
+            ids.iter().map(|&f| self.file_deps(f)).collect();
+        let g = Arc::new(crate::deps::DepGraph::build(&parts));
+        if let Ok(mut slot) = self.dgraph.lock() {
+            *slot = Some(g.clone());
+        }
+        g
+    }
+
+    /// The graph, if some earlier call already built it for this state.
+    pub fn dep_graph_if_ready(&self) -> Option<Arc<crate::deps::DepGraph>> {
+        self.dgraph.lock().ok().and_then(|g| g.clone())
     }
 
     pub fn timeline(&self, root: FileId) -> Arc<Timeline> {
