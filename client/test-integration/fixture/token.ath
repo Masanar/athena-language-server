@@ -1,0 +1,46 @@
+# Test project of the integration test: tokens ordered by their numbers.
+
+load "nat-less"
+
+datatype Token := (tok N)
+
+assert token-datatype := (datatype-axioms "Token")
+
+## The strict order on tokens.
+## @why The other files compare tokens.
+module TOK {
+
+declare <: [Token Token] -> Boolean
+
+define [m n s t u] := [?m:N ?n:N ?s:Token ?t:Token ?u:Token]
+
+assert* lt-def := [((tok m) < (tok n) <==> m N.< n)]
+
+define injective := (forall m n . (tok m) = (tok n) <==> m = n)
+
+conclude injective
+  pick-any m:N n:N
+    (!equiv
+      assume h := ((tok m) = (tok n))
+        (!chain-> [h ==> (m = n) [token-datatype]])
+      assume h := (m = n)
+        (!chain [(tok m) = (tok n) [h]]))
+
+define transitive := (forall s t u . s < t & t < u ==> s < u)
+
+conclude transitive
+  pick-any s:Token t:Token u:Token
+    datatype-cases (s < t & t < u ==> s < u) on s {
+      (tok i) =>
+        datatype-cases ((tok i) < t & t < u ==> (tok i) < u) on t {
+          (tok j) =>
+            datatype-cases ((tok i) < (tok j) & (tok j) < u ==> (tok i) < u) on u {
+              (tok k) =>
+                (!chain [((tok i) < (tok j) & (tok j) < (tok k))
+                     ==> (i N.< j & j N.< k) [lt-def]
+                     ==> (i N.< k) [N.Less.transitive]
+                     ==> ((tok i) < (tok k)) [lt-def]])
+            }
+        }
+    }
+}

@@ -1,0 +1,16 @@
+# Uses of the order from another file.
+
+load "token"
+
+open TOK
+
+define [a b c] := [?a:Token ?b:Token ?c:Token]
+
+define chain3 := (forall a b c . a < b & b < c ==> a < c)
+
+conclude chain3
+  pick-any a:Token b:Token c:Token
+    assume hyp := (a < b & b < c)
+      (!chain-> [hyp ==> (a < c) [TOK.transitive]])
+
+define below-self := (forall a . a < a ==> a < a)

@@ -1,0 +1,8 @@
+module TOKEN is
+  protecting NAT .
+  sort Token .
+  op tok : Nat -> Token [ctor] .
+  op _<_ : Token Token -> Bool .
+
+  lemma tok_lt_transitive : forall s : Token, t, u . s < t /\ t < u => s < u by athena .
+end

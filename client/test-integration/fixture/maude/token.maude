@@ -1,0 +1,8 @@
+fmod TOKEN is
+  protecting NAT .
+  sort Token .
+  op tok : Nat -> Token [ctor] .
+  op _<_ : Token Token -> Bool .
+  vars M N : Nat .
+  eq tok(M) < tok(N) = M < N .
+endfm
