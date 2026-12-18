@@ -86,7 +86,9 @@ fn assume_part(p: &mut Parser, leading_semi: bool) {
         p.start()
     };
 
-    if !p.at(IDENT) {
+    if p.at(T![_]) {
+        p.bump(T![_]);
+    } else if !p.at(IDENT) {
         // test_err(ded) assume_part_no_ident
         // assume := b
         p.error("expected identifier in assume binding");
@@ -105,7 +107,7 @@ fn assume_part(p: &mut Parser, leading_semi: bool) {
 }
 
 fn named_assume_ded(p: &mut Parser) {
-    assert!(p.at(T![assume]) && p.peek_at(IDENT) && p.nth_at(2, T![:=]));
+    assert!(p.at(T![assume]) && (p.peek_at(IDENT) || p.peek_at(T![_])) && p.nth_at(2, T![:=]));
 
     let m = p.start();
     p.bump(T![assume]);
@@ -1203,7 +1205,10 @@ pub(crate) fn ded(p: &mut Parser) -> bool {
         },
         T![assume] => {
             // might need to be smarter to handle missing identifier
-            if p.peek_at(IDENT) && p.nth_at(2, T![:=]) {
+
+            // test(ded) named_assume_wildcard
+            // assume _ := A (!claim A)
+            if (p.peek_at(IDENT) || p.peek_at(T![_])) && p.nth_at(2, T![:=]) {
                 named_assume_ded(p);
             } else {
                 assume_ded(p);
