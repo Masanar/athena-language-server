@@ -4,15 +4,29 @@
 
 A language server implementation for the Athena proof language.
 
-## Installing
+## Installing in VS Code
 
-You need to have both cargo and npm installed.
-
-Run
+You need `cargo`, `npm` and the `code` command on `PATH`. One command builds the server in
+release mode, bundles it into the extension, packages the `.vsix` and installs it:
 
 ```bash
 cargo xtask install
 ```
+
+The same by hand (for instance to build on another machine and install the `.vsix` here):
+
+```bash
+cargo build --release -p athena-language-server
+mkdir -p client/server && cp target/release/athena-language-server client/server/
+cd client && npm install && npx vsce package --no-dependencies -o athena-language-server.vsix
+code --install-extension athena-language-server.vsix --force
+```
+
+Then run **Developer: Reload Window** in VS Code and open a folder with `.ath` files. If VS Code
+does not see `ATHENA_HOME`, set `athena.home` in the settings, otherwise `load "nat-less"` and the
+other library loads are not resolved. Uninstall the older `athenafoundation.athena-language`
+extension if it is installed: it registers the same language and commands. To update, run the
+same steps again.
 
 ## Features
 
