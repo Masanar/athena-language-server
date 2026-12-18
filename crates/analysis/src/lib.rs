@@ -11,6 +11,7 @@ pub mod hover;
 pub mod line_index;
 pub mod navigation;
 pub mod outline;
+pub mod project;
 pub mod resolve;
 pub mod semantic;
 pub mod symbols;

@@ -211,6 +211,8 @@ pub struct World {
     dgraph: Arc<std::sync::Mutex<Option<Arc<crate::deps::DepGraph>>>>,
     /// Held while the graph is built, so that concurrent requests build it once.
     dgraph_build: Arc<std::sync::Mutex<()>>,
+    /// Documents of the project that some features read (assumptions, contract).
+    pub project: Arc<crate::project::Project>,
     next_id: u32,
 }
 
@@ -469,6 +471,10 @@ impl World {
     /// The graph, if some earlier call already built it for this state.
     pub fn dep_graph_if_ready(&self) -> Option<Arc<crate::deps::DepGraph>> {
         self.dgraph.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub fn set_project(&mut self, project: crate::project::Project) {
+        self.project = Arc::new(project);
     }
 
     pub fn timeline(&self, root: FileId) -> Arc<Timeline> {

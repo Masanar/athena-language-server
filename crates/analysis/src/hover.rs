@@ -124,12 +124,56 @@ pub fn global_hover(world: &World, id: SymbolId) -> String {
         sym.kind.describe(),
         sym.qualified
     ));
+    if let Some(g) = world.dep_graph_if_ready() {
+        if g.is_proved(world, id) {
+            let t = crate::deps::trust(world, &g, id, &world.project.assumptions);
+            md.push_str(&format!("\n\n**Rests on** {}", t.summary()));
+        }
+    }
+    let stem = file
+        .path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if let Some((line, cps)) = world.project.counterparts(&sym.qualified, &stem) {
+        md.push_str(&counterparts_md(world, line, &cps));
+    }
     let doc = stmt.as_ref().and_then(doc_comment);
     if let Some(doc) = doc {
         md.push_str("\n\n---\n\n");
         md.push_str(&render_doc(&doc));
     }
     md
+}
+
+fn file_link(path: &std::path::Path, line: u32) -> String {
+    format!("file://{}#L{}", path.display(), line + 1)
+}
+
+fn counterparts_md(world: &World, line: u32, cps: &[crate::project::Counterpart]) -> String {
+    let mut parts = Vec::new();
+    for c in cps {
+        let name = c.name.replace('|', "\\|");
+        match &c.location {
+            Some((p, l)) => parts.push(format!(
+                "{} [`{name}`]({})",
+                c.form.name(),
+                file_link(p, *l)
+            )),
+            None => parts.push(format!("{} `{name}`", c.form.name())),
+        }
+    }
+    let source = match &world.project.contract_file {
+        Some(p) => format!(
+            " ([{}]({}))",
+            p.file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            file_link(p, line)
+        ),
+        None => String::new(),
+    };
+    format!("\n\n**Counterparts**{source}: {}", parts.join(" · "))
 }
 
 fn local_hover(world: &World, l: &Local) -> Option<String> {

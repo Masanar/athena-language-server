@@ -21,6 +21,9 @@ enum Cli {
     /// names left unresolved and the time taken. ATHENA_HOME locates the library.
     Analyze {
         path: PathBuf,
+        /// The project root, for `notes/open_assumptions.md` and `docs/contract.md`.
+        #[arg(long)]
+        project: Option<PathBuf>,
     },
 }
 #[derive(clap::Args)]
@@ -155,7 +158,7 @@ fn main() -> color_eyre::Result<()> {
             }
             println!("{:?}", dead);
         }
-        Cli::Analyze { path } => analyze(&path),
+        Cli::Analyze { path, project } => analyze(&path, project.as_deref()),
         Cli::DumpSyntaxTree { path } => {
             let contents = std::fs::read_to_string(path)?;
             let start = Instant::now();
@@ -196,7 +199,7 @@ fn ath_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn analyze(dir: &Path) {
+fn analyze(dir: &Path, project: Option<&Path>) {
     use analysis::{syntax_util::ident_text, World};
     use std::{collections::HashMap, sync::Arc};
 
@@ -308,6 +311,101 @@ fn analyze(dir: &Path) {
     for ((t, old, new), (n, at)) in kinds {
         println!("  {n:5} `{t}` first at {at}\n        before: {old}\n        now:    {new}");
     }
+
+    if let Some(root) = project {
+        world.set_project(analysis::project::Project::load(
+            root,
+            "notes/open_assumptions.md",
+            "docs/contract.md",
+        ));
+    }
+    let t = Instant::now();
+    let g = world.dep_graph();
+    let edges: usize = g.outgoing.values().map(Vec::len).sum();
+    println!(
+        "dependency graph: {edges} uses between definitions in {:?}",
+        t.elapsed()
+    );
+    let t = Instant::now();
+    let mut proved = Vec::new();
+    for f in world.all_files().filter(|f| f.in_workspace) {
+        for i in 0..f.symbols.symbols.len() {
+            let id = analysis::SymbolId {
+                file: f.id,
+                index: i as u32,
+            };
+            if g.is_proved(&world, id) {
+                proved.push(id);
+            }
+        }
+    }
+    let mut summaries: HashMap<String, usize> = HashMap::new();
+    let mut forced = Vec::new();
+    for &id in &proved {
+        let tr = analysis::deps::trust(&world, &g, id, &world.project.assumptions);
+        let labels = tr.labels().join(",");
+        *summaries
+            .entry(format!(
+                "labels [{labels}] force {} prover {}",
+                !tr.force.is_empty(),
+                !tr.atp.is_empty()
+            ))
+            .or_default() += 1;
+        if !tr.force.is_empty() || !tr.atp.is_empty() {
+            forced.push(world.symbol(id).unwrap().qualified.clone());
+        }
+    }
+    println!(
+        "trust of {} proved sentences in {:?} ({} listed assumptions known):",
+        proved.len(),
+        t.elapsed(),
+        world.project.assumptions.len()
+    );
+    let mut s: Vec<_> = summaries.into_iter().collect();
+    s.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    for (k, n) in s {
+        println!("  {n:5} {k}");
+    }
+    println!(
+        "  using force or an external prover: {} sentences",
+        forced.len()
+    );
+    if let Some(&id) = proved.iter().find(|&&id| {
+        let tr = analysis::deps::trust(&world, &g, id, &world.project.assumptions);
+        !tr.force.is_empty() || !tr.atp.is_empty()
+    }) {
+        let tr = analysis::deps::trust(&world, &g, id, &world.project.assumptions);
+        println!("  example {}:", world.symbol(id).unwrap().qualified);
+        for (o, f, r) in tr.force.iter().chain(tr.atp.iter()).take(8) {
+            let fd = world.file(*f).unwrap();
+            let lc = fd.line_index.line_col(&fd.text, r.start());
+            println!(
+                "    {} in {} ({}:{})",
+                &fd.text[*r],
+                world.symbol(*o).unwrap().qualified,
+                fd.file_name(),
+                lc.line + 1
+            );
+        }
+    }
+    let unused = analysis::deps::unused(&world, &g);
+    println!("unused definitions: {}", unused.len());
+    let mut exported = 0;
+    let mut located = 0;
+    let mut total_cp = 0;
+    for f in world.all_files().filter(|f| f.in_workspace) {
+        for s in &f.symbols.symbols {
+            let stem = f.path.file_stem().unwrap().to_string_lossy().to_string();
+            if let Some((_, cps)) = world.project.counterparts(&s.qualified, &stem) {
+                exported += 1;
+                total_cp += cps.len();
+                located += cps.iter().filter(|c| c.location.is_some()).count();
+            }
+        }
+    }
+    println!(
+        "contract: {exported} definitions with counterparts, {located} of {total_cp} counterparts located"
+    );
 
     let missing: usize = unresolved.values().sum();
     println!(
