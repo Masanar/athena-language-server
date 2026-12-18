@@ -1,0 +1,45 @@
+---
+source: crates/parser/src/tests.rs
+assertion_line: 98
+description: "letrec { _ := (print \"x\"); f := g } f\n"
+input_file: crates/parser/test_data/parser/inline/ok/expr/0191_let_rec_wildcard_binding.ath
+---
+LET_REC_EXPR
+  LETREC_KW "letrec"
+  WHITESPACE " "
+  L_CURLY "{"
+  WHITESPACE " "
+  LET_REC_PART
+    UNDERSCORE "_"
+    WHITESPACE " "
+    COLON_EQ ":="
+    WHITESPACE " "
+    APPLICATION_EXPR
+      L_PAREN "("
+      IDENT_EXPR
+        NAME_REF
+          IDENT "print"
+      WHITESPACE " "
+      LITERAL_EXPR
+        LITERAL
+          STRING "\"x\""
+      R_PAREN ")"
+  LET_REC_PART
+    SEMI ";"
+    WHITESPACE " "
+    NAME
+      IDENT "f"
+    WHITESPACE " "
+    COLON_EQ ":="
+    WHITESPACE " "
+    IDENT_EXPR
+      NAME_REF
+        IDENT "g"
+  WHITESPACE " "
+  R_CURLY "}"
+  WHITESPACE " "
+  IDENT_EXPR
+    NAME_REF
+      IDENT "f"
+  WHITESPACE "\n"
+

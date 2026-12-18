@@ -1,0 +1,1 @@
+letrec { _ := (print "x"); f := g } f

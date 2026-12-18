@@ -444,11 +444,15 @@ fn let_rec_part(p: &mut Parser, leading_semi: bool) {
         p.bump(T![;]);
         m
     } else {
-        assert!(p.at(IDENT));
+        assert!(p.at(IDENT) || p.at(T![_]));
         p.start()
     };
 
-    if !p.at(IDENT) {
+    if p.at(T![_]) {
+        // test(expr) let_rec_wildcard_binding
+        // letrec { _ := (print "x"); f := g } f
+        p.bump(T![_]);
+    } else if !p.at(IDENT) {
         // test_err(expr) let_rec_part_no_pat
         // letrec { a := b; := c } foo
         p.error("Expected to find an identifier for the letrec binding");
@@ -477,7 +481,7 @@ pub(crate) fn let_rec_expr_or_ded(p: &mut Parser, want: Option<ExprOrDed>) -> Ex
 
     p.expect(T!['{']);
 
-    if !p.at(IDENT) {
+    if !p.at(IDENT) && !p.at(T![_]) {
         // test_err(expr) let_rec_expr_no_binding
         // letrec {  } foo
 
