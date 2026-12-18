@@ -1,0 +1,11 @@
+[package]
+name = "analysis"
+version = "0.1.0"
+edition = "2021"
+
+# Workspace-level analysis of Athena files used by the language server: a symbol index over all
+# files, `load` resolution, name resolution on the syntax tree and the IDE features built on it.
+
+[dependencies]
+syntax.workspace = true
+rustc-hash.workspace = true
